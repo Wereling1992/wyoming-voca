@@ -1,0 +1,12 @@
+wyoming-voca
+Copyright 2026
+
+This product includes software developed from:
+
+  - sultson/voca (tiny-voca) — https://github.com/sultson/voca
+    Apache License 2.0
+
+  - n4ze3m/tiny-voca (original model lineage)
+    Apache License 2.0
+
+Wyoming protocol is documented by the Open Home Foundation / Rhasspy project.

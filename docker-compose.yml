@@ -1,0 +1,11 @@
+services:
+  wyoming-voca:
+    image: wereling1992/wyoming-voca:latest
+    container_name: wyoming-voca
+    ports:
+      - "10200:10200"
+    environment:
+      - WYOMING_URI=tcp://0.0.0.0:10200
+      - DEFAULT_VOICE=F2
+      - RUST_LOG=info
+    restart: unless-stopped
