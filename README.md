@@ -1,5 +1,9 @@
 # wyoming-voca
 
+[![GitHub](https://img.shields.io/badge/GitHub-Wereling1992%2Fwyoming--voca-blue?logo=github)](https://github.com/Wereling1992/wyoming-voca)
+[![Docker Pulls](https://img.shields.io/docker/pulls/wereling1992/wyoming-voca)](https://hub.docker.com/r/wereling1992/wyoming-voca)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+
 Wyoming Protocol TTS server powered by [sultson/voca](https://github.com/sultson/voca) (Rust rewrite of [tiny-voca](https://github.com/n4ze3m/tiny-voca)).
 
 Extremely fast **English** offline speech · **CPU-only** · ~20 MB model · single Rust binary.
