@@ -1,0 +1,7 @@
+/target
+Cargo.lock
+.env
+*.wav
+*.pcm
+.DS_Store
+*.log
