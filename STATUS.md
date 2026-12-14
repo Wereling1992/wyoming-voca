@@ -10,7 +10,8 @@
 | `ec0c2f9` | 1 | git dependency + `Cargo.lock` + `.gitignore` + Dockerfile 簡化 + version 0.2.0 | 已 push |
 | `7f25213` | 2+3+4 | graceful shutdown／timeout／並發上限、streaming 協議修正、35 個測試 | 已 push |
 | `f46588e` | 5 | `.github/workflows/ci.yml`（fmt／clippy／test／docker build） | 已 push（觸發 CI） |
-| （Step 6 commit） | 6 | HEALTHCHECK、f32 轉換、docs-sync job、README／DOCKERHUB 同步 | 只留本地 |
+| `6035c79` | 6 | HEALTHCHECK、f32 轉換、docs-sync job、README／DOCKERHUB 同步 | 只留本地 |
+| `90e4821` | fix | Reviewer S1：`DEFAULT_VOICE` 生效（`Synth::default_voice`＋3 tests）；N1 signal 註冊失敗；N3 文檔 | 只留本地 |
 
 Step 2–4 合併成一個 commit：三項改動同一批檔案（`handler.rs`／`main.rs`／`protocol.rs`），
 PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
