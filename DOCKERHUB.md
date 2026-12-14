@@ -56,7 +56,9 @@ Then in Home Assistant:
 | `WYOMING_URI` | `tcp://0.0.0.0:10200` | Listen address |
 | `DEFAULT_VOICE` | `F2` | Default voice (`F2` or `M2`) |
 | `VOCA_HOME` | `/models` | Model directory (usually leave as-is) |
-| `FIRST_EVENT_TIMEOUT_SECS` | `10` | Seconds a new connection gets to send its first event |
+| `FIRST_EVENT_TIMEOUT_SECS` | `10` | Seconds a new connection gets to send its first event (min 1) |
+| `IDLE_TIMEOUT_SECS` | `300` | Seconds an established connection may stay silent (min 1) |
+| `MAX_CONNECTIONS` | `8` | Maximum concurrent connections (min 1) |
 | `RUST_LOG` | `info` | Log level (`debug`, `warn`, …) |
 
 Example:
@@ -93,10 +95,10 @@ services:
 
 - Trusted LAN only — Wyoming has no auth/encryption by design
 - English only · voices exposed by the model config · no voice cloning
-- A new connection that sends nothing within 10 s is closed (adjust with `FIRST_EVENT_TIMEOUT_SECS`); established connections close after 5 idle minutes; a 9th simultaneous client is refused
+- A new connection that sends nothing within 10 s is closed (adjust with `FIRST_EVENT_TIMEOUT_SECS`); established connections close after 5 idle minutes (`IDLE_TIMEOUT_SECS`); extra clients above `MAX_CONNECTIONS` are refused
 - Architecture: build for the host you need (`linux/amd64` and/or `linux/arm64`)
 - Upstream model: [sultson/voca](https://github.com/sultson/voca) · Apache-2.0
-- This page mirrors the GitHub README (`v0.2.1`)
+- This page mirrors the GitHub README (`v0.2.2`)
 
 ## Related
 

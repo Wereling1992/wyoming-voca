@@ -143,3 +143,23 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - CI：run [49251849687](https://github.com/Wereling1992/wyoming-voca/actions/runs/49251849687)（`39414a7`）
   cargo fmt／clippy／test／docker build 四個 job 全 success（docs-sync 按設計喺 push 時 skipped）。
 - 約束：本 Step commit 已 push 驗 CI；未 tag、未 release（等 Review PASS 後 Planner 問用戶）。
+
+## v0.2.2 — Step 8：timeout／連線上 pac clap range 檢查（N5）
+
+- `src/main.rs`：三個 flag 加 `value_parser = clap::value_parser!(u64).range(1..)`：
+  - `--first-event-timeout-secs`／`FIRST_EVENT_TIMEOUT_SECS`（default 10）
+  - `--idle-timeout-secs`／`IDLE_TIMEOUT_SECS`（default 300，新增 flag；原本係常數）
+  - `--max-connections`／`MAX_CONNECTIONS`（default 8，新增 flag；原本係常數）
+  0 或負數喺 clap 解析階段就報錯（exit 2），唔會到 runtime 靜悄悄斷線／拒絕所有連線。
+  `max_connections` 用 `u64` 接收（clap range 要數值 parser），之後 `usize::try_from(...).unwrap_or(usize::MAX)`
+  再交 `Semaphore`。`IDLE_TIMEOUT_SECS` 傳入 `ConnectionLimits.idle`，`MAX_CONNECTIONS` 傳入 Semaphore 同 warn log。
+- `Cargo.toml` 0.2.1 → 0.2.2；`Cargo.lock` 同步。
+- 新測試（`src/main.rs` `#[cfg(test)]`，parser 層面）：
+  - `rejects_zero_for_timeouts_and_connection_cap`：三個 flag 各餵 `0`，`Args::try_parse_from` 必須 Err。
+  - `accepts_one_for_timeouts_and_connection_cap`：三個 flag 各餵 `1`，parse 成功且值真係 1（下限邊界）。
+  - 測試數 40 → **42**（16 lib + 2 bin + 14 tests/handler + 10 tests/protocol）。
+- 實跑 CLI：三個 flag 餵 `0` 都 `error: invalid value '0' ... 0 is not in 1..18446744073709551615`、exit 2；
+  `FIRST_EVENT_TIMEOUT_SECS=0` 經 env 一樣被拒；`--help` 顯示 `(min 1)` 同 default。
+- README／DOCKERHUB env 表補 `IDLE_TIMEOUT_SECS`、`MAX_CONNECTIONS` 兩行同「min 1」；Notes 對應更新；DOCKERHUB mirror 版本 v0.2.2。
+- 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（42 passed）、
+  `cargo build --release --locked` 全綠。

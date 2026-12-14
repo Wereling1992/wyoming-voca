@@ -40,9 +40,32 @@ struct Args {
     #[arg(long, env = "VOCA_HOME")]
     data_dir: Option<PathBuf>,
 
-    /// Seconds a new connection gets to send its first event
-    #[arg(long, env = "FIRST_EVENT_TIMEOUT_SECS", default_value_t = 10)]
+    /// Seconds a new connection gets to send its first event (min 1)
+    #[arg(
+        long,
+        env = "FIRST_EVENT_TIMEOUT_SECS",
+        default_value_t = 10,
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
     first_event_timeout_secs: u64,
+
+    /// Seconds an established connection may stay silent (min 1)
+    #[arg(
+        long,
+        env = "IDLE_TIMEOUT_SECS",
+        default_value_t = handler::IDLE_TIMEOUT.as_secs(),
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    idle_timeout_secs: u64,
+
+    /// Maximum concurrent connections (min 1)
+    #[arg(
+        long,
+        env = "MAX_CONNECTIONS",
+        default_value_t = MAX_CONNECTIONS as u64,
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    max_connections: u64,
 
     /// Log level (trace, debug, info, warn, error)
     #[arg(long, env = "RUST_LOG", default_value = "info")]
@@ -170,17 +193,19 @@ async fn main() {
     info!(
         %addr,
         default_voice = %args.voice,
-        max_connections = MAX_CONNECTIONS,
+        max_connections = args.max_connections,
         first_event_timeout_secs = args.first_event_timeout_secs,
+        idle_timeout_secs = args.idle_timeout_secs,
         "wyoming-voca listening"
     );
 
     let limits = ConnectionLimits {
         first_event: Duration::from_secs(args.first_event_timeout_secs),
-        idle: handler::IDLE_TIMEOUT,
+        idle: Duration::from_secs(args.idle_timeout_secs),
     };
 
-    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let max_connections = usize::try_from(args.max_connections).unwrap_or(usize::MAX);
+    let slots = Arc::new(Semaphore::new(max_connections));
     let mut tasks: JoinSet<()> = JoinSet::new();
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
@@ -203,7 +228,7 @@ async fn main() {
                     let permit = match Arc::clone(&slots).try_acquire_owned() {
                         Ok(p) => p,
                         Err(_) => {
-                            warn!(%peer, max = MAX_CONNECTIONS, "too many connections, closing");
+                            warn!(%peer, max = args.max_connections, "too many connections, closing");
                             drop(stream);
                             continue;
                         }
@@ -249,4 +274,49 @@ async fn main() {
     }
 
     info!("shutdown complete");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Args, clap::Error> {
+        let mut argv: Vec<&str> = vec!["wyoming-voca"];
+        argv.extend_from_slice(args);
+        Args::try_parse_from(argv.iter().copied())
+    }
+
+    #[test]
+    fn rejects_zero_for_timeouts_and_connection_cap() {
+        for flag in [
+            "--first-event-timeout-secs",
+            "--idle-timeout-secs",
+            "--max-connections",
+        ] {
+            assert!(
+                parse(&[flag, "0"]).is_err(),
+                "{flag} 0 must be rejected at parse time"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_one_for_timeouts_and_connection_cap() {
+        for flag in [
+            "--first-event-timeout-secs",
+            "--idle-timeout-secs",
+            "--max-connections",
+        ] {
+            let args = parse(&[flag, "1"]).unwrap_or_else(|e| panic!("{flag} 1 rejected: {e}"));
+            assert_eq!(
+                match flag {
+                    "--first-event-timeout-secs" => args.first_event_timeout_secs as usize,
+                    "--idle-timeout-secs" => args.idle_timeout_secs as usize,
+                    _ => args.max_connections as usize,
+                },
+                1,
+                "{flag} should store 1"
+            );
+        }
+    }
 }
