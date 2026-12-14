@@ -220,3 +220,21 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - 驗證補跑邏輯：本地用同一段 bash 跑四個 case——空 input＋`GITHUB_REF_NAME=v0.2.4` → `v0.2.4`／`0.2.4`；
   input `0.3.0` → `v0.3.0`；input `v1.0.0` → `1.0.0`；input `main` → error exit 1。
 - **未 push、未打 tag**（PLAN §9.4：GitHub secrets 未設定，推上去必紅）。commit 只留本地。
+
+## v0.2.5 — Step 12：N7 根除 shutdown 的 expect
+
+- `src/main.rs`：移除 `ShutdownPlan` enum 同 `shutdown_plan(bool,bool)`；改為 `take_handlers(term, int)`，
+  直接解構兩個 `Result`，成功嘅存 `Option<handle>`、失敗嘅即刻 `warn!(signal, error)`。
+  `shutdown_signal()` 之後 `match (term, int)` 四 arm，每個 arm **擁有**自己嘅成功 handle，
+  冇 `expect`／冇「bool → enum → expect」中間層，正確性由型別系統保證而唔靠人手維持一致。
+- 行為逐項對齊 v0.2.4：Both → 同一段 `select!`（`term.recv()`／`int.recv()`，訊息相同）；
+  TermOnly／IntOnly → 該 signal 嘅 `.recv().await`；None → `error!(...)` ＋ `std::future::pending()` 繼續服務。
+  warn 訊息用同一個 `signal`／`error` 欄位。
+- 測試接法改變（coverage 冇少）：`shutdown_plan_handles_all_registration_combinations` 換成
+  `take_handlers_keeps_whichever_registered`，覆蓋四種組合（Ok/Ok、Ok/Err、Err/Ok、Err/Err）並斷言保留邊個 handle。
+  測試數維持 **45**（16 lib + 5 bin + 14 tests/handler + 10 tests/protocol）。
+- `Cargo.toml` 0.2.4 → 0.2.5；`Cargo.lock` 同步。
+- README／DOCKERHUB：行為冇變，冇改字；兩份 Notes 仍一致（`SIGTERM`／`SIGINT` 獨立處理一句）。
+- 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（45 passed）、
+  `cargo build --release --locked` 全綠；`grep -c 'expect(' src/main.rs` = **0**。
+- 未實測：真機 `kill -TERM`（本機冇 model weights）。

@@ -97,22 +97,29 @@ fn resolve_data_dir(cli: Option<PathBuf>) -> Result<PathBuf, String> {
 }
 
 /// Which shutdown signals could be registered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ShutdownPlan {
-    Both,
-    TermOnly,
-    IntOnly,
-    None,
-}
-
-/// Pick the shutdown strategy from the two registration results.
-fn shutdown_plan(sigterm: bool, sigint: bool) -> ShutdownPlan {
-    match (sigterm, sigint) {
-        (true, true) => ShutdownPlan::Both,
-        (true, false) => ShutdownPlan::TermOnly,
-        (false, true) => ShutdownPlan::IntOnly,
-        (false, false) => ShutdownPlan::None,
-    }
+/// Split the two signal registration results into the handlers that actually
+/// work, logging every failure once. Working handlers stay owned by the caller,
+/// so no `expect` is needed later.
+fn take_handlers<A, B, E1, E2>(term: Result<A, E1>, int: Result<B, E2>) -> (Option<A>, Option<B>)
+where
+    E1: std::fmt::Display,
+    E2: std::fmt::Display,
+{
+    let term = match term {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            warn!(signal = "SIGTERM", error = %e, "cannot register shutdown signal");
+            None
+        }
+    };
+    let int = match int {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            warn!(signal = "SIGINT", error = %e, "cannot register shutdown signal");
+            None
+        }
+    };
+    (term, int)
 }
 
 /// Resolves on SIGTERM (Docker stop) or SIGINT (Ctrl-C).
@@ -125,36 +132,27 @@ async fn shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        let term = signal(SignalKind::terminate());
-        let int = signal(SignalKind::interrupt());
+        let (term, int) = take_handlers(
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        );
 
-        if let Err(e) = &term {
-            warn!(signal = "SIGTERM", error = %e, "cannot register shutdown signal");
-        }
-        if let Err(e) = &int {
-            warn!(signal = "SIGINT", error = %e, "cannot register shutdown signal");
-        }
-
-        match shutdown_plan(term.is_ok(), int.is_ok()) {
-            ShutdownPlan::Both => {
-                let mut term = term.expect("SIGTERM registered");
-                let mut int = int.expect("SIGINT registered");
+        match (term, int) {
+            (Some(mut term), Some(mut int)) => {
                 tokio::select! {
                     _ = term.recv() => info!("SIGTERM received"),
                     _ = int.recv() => info!("SIGINT received"),
                 }
             }
-            ShutdownPlan::TermOnly => {
-                let mut term = term.expect("SIGTERM registered");
+            (Some(mut term), None) => {
                 term.recv().await;
                 info!("SIGTERM received");
             }
-            ShutdownPlan::IntOnly => {
-                let mut int = int.expect("SIGINT registered");
+            (None, Some(mut int)) => {
                 int.recv().await;
                 info!("SIGINT received");
             }
-            ShutdownPlan::None => {
+            (None, None) => {
                 error!("no shutdown signals registered; running without graceful shutdown");
                 std::future::pending::<()>().await;
             }
@@ -355,11 +353,19 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_plan_handles_all_registration_combinations() {
-        assert_eq!(shutdown_plan(true, true), ShutdownPlan::Both);
-        assert_eq!(shutdown_plan(true, false), ShutdownPlan::TermOnly);
-        assert_eq!(shutdown_plan(false, true), ShutdownPlan::IntOnly);
-        assert_eq!(shutdown_plan(false, false), ShutdownPlan::None);
+    fn take_handlers_keeps_whichever_registered() {
+        let (term, int) = take_handlers(Ok::<_, String>("t"), Ok::<_, String>("i"));
+        assert_eq!((term, int), (Some("t"), Some("i")));
+
+        let (term, int) = take_handlers(Ok::<_, String>("t"), Err::<&str, _>("int failed"));
+        assert_eq!((term, int), (Some("t"), None));
+
+        let (term, int) = take_handlers(Err::<&str, _>("term failed"), Ok::<_, String>("i"));
+        assert_eq!((term, int), (None, Some("i")));
+
+        let (term, int) =
+            take_handlers(Err::<&str, _>("term failed"), Err::<&str, _>("int failed"));
+        assert_eq!((term, int), (None, None));
     }
 
     #[test]
