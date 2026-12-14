@@ -163,3 +163,5 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - README／DOCKERHUB env 表補 `IDLE_TIMEOUT_SECS`、`MAX_CONNECTIONS` 兩行同「min 1」；Notes 對應更新；DOCKERHUB mirror 版本 v0.2.2。
 - 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（42 passed）、
   `cargo build --release --locked` 全綠。
+- CI：run [49255553443](https://github.com/Wereling1992/wyoming-voca/actions/runs/49255553443)（`9e340ed`）
+  cargo fmt／clippy／test／docker build 全 success（docs-sync 喺 push 時 skipped）。
