@@ -9,6 +9,8 @@ Fast English text to speech for Home Assistant, running fully offline on your ow
 - **Data source:** model files from [sultson/voca](https://github.com/sultson/voca) (a Rust rewrite of tiny-voca), baked into the image
 - **Runs with:** Home Assistant's built-in [Wyoming Protocol](https://www.home-assistant.io/integrations/wyoming/) integration, no HACS needed
 
+Documentation is also available in [繁體中文](README.zh-HK.md).
+
 ## Features
 
 - **Fully offline**: no cloud service, no account; after the image is pulled it runs on your local network.

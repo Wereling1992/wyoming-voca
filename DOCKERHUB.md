@@ -1,83 +1,44 @@
 # wyoming-voca
 
-Wyoming Protocol TTS server powered by [sultson/voca](https://github.com/sultson/voca) (tiny-voca).
+Fast English text to speech for Home Assistant, running fully offline on your own machine. It speaks the Wyoming protocol, so Home Assistant treats it as a local TTS provider.
 
-Extremely fast **English** offline speech · CPU-only · compact alpine-based image (~35–40 MB, model included) · single Rust binary.
-
-Use it with **Home Assistant** as a local TTS provider via the [Wyoming Protocol](https://www.home-assistant.io/integrations/wyoming/) integration.
-
----
-
-## Quick start
-
-```bash
-docker run -d \
-  --name wyoming-voca \
-  -p 10200:10200 \
-  --restart unless-stopped \
-  wereling1992/wyoming-voca:latest
-```
-
-Then in Home Assistant:
-
-1. **Settings → Devices & services → Add integration → Wyoming Protocol**
-2. Host = IP of this container’s host · Port = `10200`
-3. **Voice assistants → Text-to-speech** → program `voca`, voice `F2` or `M2`
-
----
+- **Data source:** model files from [sultson/voca](https://github.com/sultson/voca) (a Rust rewrite of tiny-voca), baked into the image
+- **Runs with:** Home Assistant's built-in [Wyoming Protocol](https://www.home-assistant.io/integrations/wyoming/) integration, no HACS needed
 
 ## Features
 
-- Wyoming TTS: classic `synthesize` + streaming (`synthesize-start` / `chunk` / `stop`)
-- Streaming sends **one** `audio-start`/`audio-stop` pair per session and buffers text into sentences, so prosody is not cut at every chunk
-- Voices come from the model config (**F2** female, **M2** male) · American English
-- Sample rate: 24 kHz · mono · 16-bit PCM
-- Graceful shutdown on `SIGTERM`/`SIGINT` (in-flight audio drains, up to 30 s)
-- Idle connections close after 5 minutes; at most 8 concurrent connections
-- Model baked into the image — no volume mount required
-- Compact alpine image (~35–40 MB) that still ships a shell for debugging
-- No GPU
+- **Fully offline**: no cloud service, no account; after the image is pulled it runs on your local network.
+- **CPU only**: no GPU required.
+- **Two voices**: `F2` (female) and `M2` (male), American English.
+- **Streaming speech**: long replies start speaking sooner because text is buffered into sentences instead of one chunk at a time.
+- **Small image**: about 35–40 MB including the model, so no volume mount is needed.
+- **Built-in health check**: Docker probes the port every 30 seconds and marks the container unhealthy after three failures.
+- **Clean shutdown**: audio already being spoken finishes (up to 30 seconds) when you stop the container.
+- **Safe defaults**: at most 8 connections at once, and silent clients are dropped instead of holding a slot.
 
----
+## Installation
 
-## Tags
+### Docker (Recommended)
 
-| Tag | Meaning |
-|-----|---------|
-| `latest` | Current stable |
-| `0.2.0` | Pinned release |
-| `0.1.0` | Pinned release |
+1. Make sure Docker is installed and running on the machine that will host the TTS server.
+2. Start the container:
 
-Images are built and published by the maintainer (`linux/amd64` + `linux/arm64`).
+   ```bash
+   docker run -d \
+     --name wyoming-voca \
+     -p 10200:10200 \
+     --restart unless-stopped \
+     wereling1992/wyoming-voca:latest
+   ```
 
----
+3. Open Home Assistant and go to **Settings → Devices & Services**.
+4. Click **Add Integration** and search for **Wyoming Protocol**.
+5. Enter the LAN IP address of the Docker machine and port `10200`.
+6. Go to **Settings → Voice Assistants → Text-to-Speech** and pick program `voca` with voice `F2` or `M2`.
 
-## Environment
+### Docker Compose
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `WYOMING_URI` | `tcp://0.0.0.0:10200` | Listen address |
-| `DEFAULT_VOICE` | `F2` | Default voice (`F2` or `M2`) |
-| `VOCA_HOME` | `/models` | Model directory (usually leave as-is) |
-| `FIRST_EVENT_TIMEOUT_SECS` | `10` | Seconds a new connection gets to send its first event (min 1) |
-| `IDLE_TIMEOUT_SECS` | `300` | Seconds an established connection may stay silent (min 1) |
-| `MAX_CONNECTIONS` | `8` | Maximum concurrent connections (min 1, capped at 1024 with a warning) |
-| `RUST_LOG` | `info` | Log level (`debug`, `warn`, …) |
-
-Example:
-
-```bash
-docker run -d \
-  --name wyoming-voca \
-  -p 10200:10200 \
-  -e DEFAULT_VOICE=M2 \
-  --restart unless-stopped \
-  wereling1992/wyoming-voca:latest
-```
-
----
-
-## Compose
+`docker-compose.yml` in the repository is a ready-to-use example:
 
 ```yaml
 services:
@@ -92,19 +53,88 @@ services:
     restart: unless-stopped
 ```
 
----
+Run it with `docker compose up -d`, then follow steps 3–6 above to add it to Home Assistant.
 
-## Notes
+### Tags
 
-- Trusted LAN only — Wyoming has no auth/encryption by design
-- English only · voices exposed by the model config · no voice cloning
-- `SIGTERM` and `SIGINT` are handled independently: whichever registers triggers the graceful drain, and a failed registration is logged
-- A new connection that sends nothing within 10 s is closed (adjust with `FIRST_EVENT_TIMEOUT_SECS`); established connections close after 5 idle minutes (`IDLE_TIMEOUT_SECS`); extra clients above `MAX_CONNECTIONS` are refused
-- Architecture: build for the host you need (`linux/amd64` and/or `linux/arm64`)
-- The runtime image keeps a shell: `docker exec -it wyoming-voca sh` to look around
-- Upstream model: [sultson/voca](https://github.com/sultson/voca) · Apache-2.0
-- This page mirrors the GitHub README
+| Tag | Meaning |
+|---|---|
+| `latest` | Current stable |
+| `0.2.7`, `0.2.6`, `0.2.5`, `0.2.4`, `0.1.0` | Pinned releases currently on Docker Hub |
 
-## Related
+Images are built and published by the maintainer for `linux/amd64` and `linux/arm64`.
 
-- OpenAI-compatible HTTP variant: [wereling1992/voca-server](https://hub.docker.com/r/wereling1992/voca-server)
+## Configuration
+
+All settings are environment variables, so no configuration file is needed.
+
+| Variable | Default | Description |
+|---|---|---|
+| `WYOMING_URI` | `tcp://0.0.0.0:10200` | Listen address |
+| `DEFAULT_VOICE` | `F2` | Voice used when the client asks for none (`F2` or `M2`) |
+| `VOCA_HOME` | `/models` | Model directory; leave as-is in Docker |
+| `FIRST_EVENT_TIMEOUT_SECS` | `10` | Seconds a new connection gets to send its first message (minimum 1) |
+| `IDLE_TIMEOUT_SECS` | `300` | Seconds an established connection may stay silent (minimum 1) |
+| `MAX_CONNECTIONS` | `8` | Concurrent connections allowed (minimum 1, capped at 1024) |
+| `RUST_LOG` | `info` | Log level (`trace`, `debug`, `info`, `warn`, `error`) |
+
+Example with the male voice as default:
+
+```bash
+docker run -d \
+  --name wyoming-voca \
+  -p 10200:10200 \
+  -e DEFAULT_VOICE=M2 \
+  --restart unless-stopped \
+  wereling1992/wyoming-voca:latest
+```
+
+## Voices and Audio
+
+- **`F2`** is the female voice and **`M2`** the male voice. Friendly aliases such as `female`, `F`, `male`, `M`, and OpenAI-style names (`alloy`, `nova`, `shimmer`, `echo`, `onyx`, `fable`) map to these two.
+- **Audio format**: 24 kHz, mono, 16-bit PCM.
+- **Speaking speed**: adjustable per request, clamped between `0.25` and `4.0`.
+- **Streaming buffer**: speech is cut at `.`, `!`, `?`, or a new line, and at 200 characters when no sentence end appears, so prosody stays natural.
+
+## Automation Example
+
+Announce the time every morning at 8:00 (replace the entity IDs with your own):
+
+```yaml
+automation:
+  - alias: "Morning announcement"
+    trigger:
+      - platform: time
+        at: "08:00:00"
+    action:
+      - service: tts.speak
+        target:
+          entity_id: tts.voca
+        data:
+          media_player_entity_id: media_player.living_room
+          message: "Good morning. It is eight o'clock."
+```
+
+## Troubleshooting
+
+- **Home Assistant cannot reach the server**: use the Docker host's LAN IP, not `localhost`. Inside Home Assistant, `localhost` means Home Assistant itself, not the container host.
+- **No `voca` program in Text-to-Speech**: reload the Wyoming integration, then reload voice assistants. A Home Assistant restart also works.
+- **The voice sounds wrong or is rejected**: only `F2` and `M2` exist in this model. Other names are passed to the model and fail.
+- **Connection drops on first use**: a new connection that sends nothing within 10 seconds is closed; a silent established connection closes after 5 minutes. Raise `FIRST_EVENT_TIMEOUT_SECS` or `IDLE_TIMEOUT_SECS` if a client is slow.
+- **The ninth client is refused**: the default limit is 8 concurrent connections. Raise `MAX_CONNECTIONS` for busier setups.
+- **Check the logs**: `docker logs -f wyoming-voca`; add `-e RUST_LOG=debug` for detail.
+- **Check container health**: `docker inspect --format '{{.State.Health.Status}}' wyoming-voca`.
+
+## License
+
+Apache-2.0. See [LICENSE](https://github.com/Wereling1992/wyoming-voca/blob/main/LICENSE) and [NOTICE](https://github.com/Wereling1992/wyoming-voca/blob/main/NOTICE).
+
+## Credits
+
+- [sultson/voca](https://github.com/sultson/voca): Rust rewrite and model data
+- [n4ze3m/tiny-voca](https://github.com/n4ze3m/tiny-voca): original model
+- [OHF-Voice/wyoming](https://github.com/OHF-Voice/wyoming): protocol reference
+
+Related: an OpenAI-compatible HTTP variant lives at [Wereling1992/voca-server](https://github.com/Wereling1992/voca-server).
+
+This page mirrors the GitHub README: [Wereling1992/wyoming-voca](https://github.com/Wereling1992/wyoming-voca#readme).
