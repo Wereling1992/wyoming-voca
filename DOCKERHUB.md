@@ -44,6 +44,7 @@ Then in Home Assistant:
 | Tag | Meaning |
 |-----|---------|
 | `latest` | Current stable |
+| `0.2.0` | Pinned release |
 | `0.1.0` | Pinned release |
 
 ---
@@ -55,6 +56,7 @@ Then in Home Assistant:
 | `WYOMING_URI` | `tcp://0.0.0.0:10200` | Listen address |
 | `DEFAULT_VOICE` | `F2` | Default voice (`F2` or `M2`) |
 | `VOCA_HOME` | `/models` | Model directory (usually leave as-is) |
+| `FIRST_EVENT_TIMEOUT_SECS` | `10` | Seconds a new connection gets to send its first event |
 | `RUST_LOG` | `info` | Log level (`debug`, `warn`, …) |
 
 Example:
@@ -91,10 +93,10 @@ services:
 
 - Trusted LAN only — Wyoming has no auth/encryption by design
 - English only · voices exposed by the model config · no voice cloning
-- Any connection that stays silent for 5 minutes is closed; a 9th simultaneous client is refused
+- A new connection that sends nothing within 10 s is closed (adjust with `FIRST_EVENT_TIMEOUT_SECS`); established connections close after 5 idle minutes; a 9th simultaneous client is refused
 - Architecture: build for the host you need (`linux/amd64` and/or `linux/arm64`)
 - Upstream model: [sultson/voca](https://github.com/sultson/voca) · Apache-2.0
-- This page mirrors the GitHub README (`v0.2.0`)
+- This page mirrors the GitHub README (`v0.2.1`)
 
 ## Related
 

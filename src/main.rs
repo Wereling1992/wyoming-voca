@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
-use wyoming_voca::handler::{self, Engine, Synth};
+use wyoming_voca::handler::{self, ConnectionLimits, Engine, Synth};
 use wyoming_voca::protocol::ProtocolError;
 
 /// Reject new connections above this many concurrent clients.
@@ -39,6 +39,10 @@ struct Args {
     /// (env: VOCA_HOME or MODELS_DIR). Default: /models then ~/.local/share/voca
     #[arg(long, env = "VOCA_HOME")]
     data_dir: Option<PathBuf>,
+
+    /// Seconds a new connection gets to send its first event
+    #[arg(long, env = "FIRST_EVENT_TIMEOUT_SECS", default_value_t = 10)]
+    first_event_timeout_secs: u64,
 
     /// Log level (trace, debug, info, warn, error)
     #[arg(long, env = "RUST_LOG", default_value = "info")]
@@ -167,8 +171,14 @@ async fn main() {
         %addr,
         default_voice = %args.voice,
         max_connections = MAX_CONNECTIONS,
+        first_event_timeout_secs = args.first_event_timeout_secs,
         "wyoming-voca listening"
     );
+
+    let limits = ConnectionLimits {
+        first_event: Duration::from_secs(args.first_event_timeout_secs),
+        idle: handler::IDLE_TIMEOUT,
+    };
 
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks: JoinSet<()> = JoinSet::new();
@@ -204,7 +214,10 @@ async fn main() {
                     tasks.spawn(async move {
                         let _permit = permit;
                         let (reader, writer) = stream.into_split();
-                        if let Err(e) = handler::handle_connection(reader, writer, engine).await {
+                        if let Err(e) =
+                            handler::handle_connection_with_limits(reader, writer, engine, limits)
+                                .await
+                        {
                             if !matches!(e, ProtocolError::Closed) {
                                 error!(%peer, error = %e, "connection error");
                             }

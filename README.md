@@ -72,6 +72,7 @@ services:
 | WYOMING_URI   | tcp://0.0.0.0:10200 | Listen address                       |
 | DEFAULT_VOICE | F2                  | Default voice (`F2` or `M2`)         |
 | VOCA_HOME     | /models             | Model directory (leave as-is in Docker) |
+| FIRST_EVENT_TIMEOUT_SECS | 10        | Seconds a new connection gets to send its first event |
 | RUST_LOG      | info                | Log level (`debug`, `warn`, …)       |
 
 Example with male voice:
@@ -89,7 +90,7 @@ docker run -d \
 
 - Trusted LAN only — Wyoming has no auth/encryption by design
 - English only · voices exposed by the model config · no voice cloning
-- Any connection that stays silent for 5 minutes is closed; a 9th simultaneous client is refused
+- A new connection that sends nothing within 10 s is closed (adjust with `FIRST_EVENT_TIMEOUT_SECS`); established connections close after 5 idle minutes; a 9th simultaneous client is refused
 - Architecture: `linux/amd64` and/or `linux/arm64`
 
 ## Build from Source

@@ -1,4 +1,4 @@
-# STATUS — wyoming-voca v0.2.0（PLAN §2 Step 1–6）
+# STATUS — wyoming-voca v0.2.0（PLAN §2 Step 1–6）＋ v0.2.1（PLAN §5 Step 7）
 
 狀態：Step 1–6 全部完成。Step 1–5 已 push 上 `main`（為驗 CI），Step 6 只留本地 commit。
 基線：`caaaa65`（v0.1.0）→ 目標 `0.2.0`（`Cargo.toml` 已升，唯一版本來源）。
@@ -120,3 +120,24 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - `kill -TERM` 實機 drain 行為（代碼有 timeout 保護，但未喺容器實測）。
 - Docker image build／HEALTHCHECK 喺本機（daemon 未開）；靠 CI `docker` job。
 - HA 對「一對 audio-start/stop」嘅實際反應（PLAN §4.1 已列為上線後觀察項）。
+
+## v0.2.1 — Step 7：首事件短 timeout（N2）
+
+- `src/handler.rs`：新增 `FIRST_EVENT_TIMEOUT`（10 秒）同 `ConnectionLimits { first_event, idle }`；
+  `handle_connection_with_limits()` 每條連線第一個 `read_event` 用 `first_event`，收到任何事件後旗標
+  `awaiting_first_event` 轉 false，之後用 `idle`（300 秒）。原本 `handle_connection()` 保留做包裝（預設 limits），
+  existing 38 個測試零改動。
+- `src/main.rs`：新增 `--first-event-timeout-secs`／`FIRST_EVENT_TIMEOUT_SECS`（default 10，clap `default_value_t`），
+  組 `ConnectionLimits` 傳入 handler；啟動 log 加 `first_event_timeout_secs`。
+- `Cargo.toml` 0.2.0 → 0.2.1；`Cargo.lock` package version 同步。
+- 新測試（`tests/handler.rs`）：
+  - `first_event_timeout_closes_silent_connection`：duplex 上唔寫任何事件，first_event 50ms、idle 5s，
+    handler 2 秒內乾淨結束（實測 0.05 秒級）。
+  - `established_connection_uses_idle_timeout_not_first_event`：先 describe，靜 150ms（遠超 50ms first-event 窗口），
+    再 describe 仍然成功，證明已切換到 idle timeout。
+  - 測試數 38 → **40**（16 lib + 14 tests/handler + 10 tests/protocol）。
+- README／DOCKERHUB env 表加 `FIRST_EVENT_TIMEOUT_SECS` 一行；Notes 改寫「新連線 10 秒無事件即斷，
+  已建立連線 5 分鐘 idle 斷」；DOCKERHUB Tags 加 `0.2.0`，mirror 版本改 v0.2.1。
+- 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（40 passed）、
+  `cargo build --release --locked` 全綠。
+- 約束：本 Step commit 已 push 驗 CI；未 tag、未 release（等 Review PASS 後 Planner 問用戶）。

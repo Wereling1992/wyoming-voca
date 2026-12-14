@@ -7,10 +7,13 @@
 use bytes::BytesMut;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::io::{duplex, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use tokio::task::JoinHandle;
-use tokio::time::{timeout, Duration};
-use wyoming_voca::handler::{handle_connection, BoxFuture, Synth};
+use tokio::time::{sleep, timeout, Duration};
+use wyoming_voca::handler::{
+    handle_connection, handle_connection_with_limits, BoxFuture, ConnectionLimits, Synth,
+};
 use wyoming_voca::protocol::{read_event, write_event, Event, ProtocolError};
 
 const RATE: u32 = 24_000;
@@ -329,4 +332,78 @@ async fn explicit_voice_overrides_configured_default() {
         }
     }
     assert_eq!(client.seen_voices(), vec!["M2".to_string()]);
+}
+
+fn mock_engine(default_voice: &str) -> Arc<dyn Synth> {
+    Arc::new(FakeEngine {
+        fail: false,
+        default_voice: default_voice.to_string(),
+        seen: std::sync::Mutex::new(Vec::new()),
+    })
+}
+
+#[tokio::test]
+async fn first_event_timeout_closes_silent_connection() {
+    let (_client, server) = duplex(1024);
+    let (server_reader, server_writer) = tokio::io::split(server);
+    let limits = ConnectionLimits {
+        first_event: Duration::from_millis(50),
+        idle: Duration::from_secs(5),
+    };
+
+    let started = Instant::now();
+    let result = timeout(
+        Duration::from_secs(2),
+        handle_connection_with_limits(server_reader, server_writer, mock_engine("F2"), limits),
+    )
+    .await
+    .expect("handler should close a silent connection");
+
+    assert!(result.is_ok());
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn established_connection_uses_idle_timeout_not_first_event() {
+    let (mut client, server) = duplex(64 * 1024);
+    let (server_reader, server_writer) = tokio::io::split(server);
+    let limits = ConnectionLimits {
+        first_event: Duration::from_millis(50),
+        idle: Duration::from_secs(5),
+    };
+    let handle = tokio::spawn(handle_connection_with_limits(
+        server_reader,
+        server_writer,
+        mock_engine("F2"),
+        limits,
+    ));
+
+    let mut buf = bytes::BytesMut::new();
+    write_event(&mut client, &Event::new("describe"))
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(2), read_event(&mut client, &mut buf))
+            .await
+            .expect("first describe timed out")
+            .unwrap()
+            .type_,
+        "info"
+    );
+
+    // Silence well past the first-event window: the connection must survive.
+    sleep(Duration::from_millis(150)).await;
+
+    write_event(&mut client, &Event::new("describe"))
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(2), read_event(&mut client, &mut buf))
+            .await
+            .expect("second describe timed out (connection was closed too early)")
+            .unwrap()
+            .type_,
+        "info"
+    );
+    assert!(!handle.is_finished());
 }

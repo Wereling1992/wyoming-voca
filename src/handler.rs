@@ -19,6 +19,9 @@ pub const SAMPLE_WIDTH: u32 = 2; // s16le
 pub const CHANNELS: u32 = 1;
 /// Drop a connection that sends no event for this long.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Drop a fresh connection that never sends its first event (port scans,
+/// dead clients) after this long, so it cannot hold a concurrency slot.
+pub const FIRST_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROGRAM_NAME: &str = "voca";
 /// ~100 ms of audio at 24 kHz mono s16le
@@ -204,10 +207,41 @@ pub fn drain_ready(buffer: &mut String, max_chars: usize) -> Vec<String> {
     out
 }
 
+/// Per-connection read timeouts.
+#[derive(Debug, Clone, Copy)]
+pub struct ConnectionLimits {
+    /// Timeout for the first event on a new connection.
+    pub first_event: Duration,
+    /// Timeout between events once the client has spoken.
+    pub idle: Duration,
+}
+
+impl Default for ConnectionLimits {
+    fn default() -> Self {
+        Self {
+            first_event: FIRST_EVENT_TIMEOUT,
+            idle: IDLE_TIMEOUT,
+        }
+    }
+}
+
 pub async fn handle_connection<R, W>(
+    reader: R,
+    writer: W,
+    engine: Arc<dyn Synth>,
+) -> Result<(), ProtocolError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    handle_connection_with_limits(reader, writer, engine, ConnectionLimits::default()).await
+}
+
+pub async fn handle_connection_with_limits<R, W>(
     mut reader: R,
     mut writer: W,
     engine: Arc<dyn Synth>,
+    limits: ConnectionLimits,
 ) -> Result<(), ProtocolError>
 where
     R: AsyncRead + Unpin,
@@ -219,26 +253,43 @@ where
         ..Default::default()
     };
     let rate = engine.sample_rate();
+    // The short timeout only guards the very first event; afterwards an
+    // established client gets the full idle window.
+    let mut awaiting_first_event = true;
 
     loop {
-        let event =
-            match tokio::time::timeout(IDLE_TIMEOUT, protocol::read_event(&mut reader, &mut buf))
-                .await
-            {
-                Ok(Ok(e)) => e,
-                Ok(Err(ProtocolError::Closed)) => {
-                    debug!("client closed connection");
-                    break;
-                }
-                Ok(Err(e)) => return Err(e),
-                Err(_) => {
+        let timeout = if awaiting_first_event {
+            limits.first_event
+        } else {
+            limits.idle
+        };
+
+        let event = match tokio::time::timeout(timeout, protocol::read_event(&mut reader, &mut buf))
+            .await
+        {
+            Ok(Ok(e)) => e,
+            Ok(Err(ProtocolError::Closed)) => {
+                debug!("client closed connection");
+                break;
+            }
+            Ok(Err(e)) => return Err(e),
+            Err(_) => {
+                if awaiting_first_event {
                     debug!(
-                        secs = IDLE_TIMEOUT.as_secs(),
+                        secs = timeout.as_secs_f32(),
+                        "no first event, closing connection"
+                    );
+                } else {
+                    debug!(
+                        secs = timeout.as_secs_f32(),
                         "idle timeout, closing connection"
                     );
-                    break;
                 }
-            };
+                break;
+            }
+        };
+
+        awaiting_first_event = false;
 
         debug!(type_ = %event.type_, "received event");
 
