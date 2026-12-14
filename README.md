@@ -7,7 +7,7 @@
 
 Wyoming Protocol TTS server powered by [sultson/voca](https://github.com/sultson/voca) (Rust rewrite of [tiny-voca](https://github.com/n4ze3m/tiny-voca)).
 
-Extremely fast **English** offline speech · **CPU-only** · ~20 MB model · single Rust binary.
+Extremely fast **English** offline speech · **CPU-only** · compact alpine-based image (~35–40 MB, model included) · single Rust binary.
 
 Use with **Home Assistant** via the [Wyoming Protocol](https://www.home-assistant.io/integrations/wyoming/) integration.
 
@@ -26,6 +26,7 @@ Related: OpenAI-compatible HTTP variant → [voca-server](https://github.com/Wer
 - Graceful shutdown on `SIGTERM`/`SIGINT` (in-flight audio drains, up to 30 s)
 - Idle connections close after 5 minutes; at most 8 concurrent connections
 - Model baked into the image — no volume mount required
+- Compact alpine image (~35–40 MB) that still ships a shell for debugging
 - **CPU-only** — no GPU required
 - Fully offline after pull
 - Pure Rust runtime
@@ -95,6 +96,7 @@ docker run -d \
 - `SIGTERM` and `SIGINT` are handled independently: whichever registers triggers the graceful drain, and a failed registration is logged
 - A new connection that sends nothing within 10 s is closed (adjust with `FIRST_EVENT_TIMEOUT_SECS`); established connections close after 5 idle minutes (`IDLE_TIMEOUT_SECS`); extra clients above `MAX_CONNECTIONS` are refused
 - Architecture: `linux/amd64` and/or `linux/arm64`
+- The runtime image keeps a shell: `docker exec -it wyoming-voca sh` to look around
 
 ## Build from Source
 

@@ -1,11 +1,13 @@
 # syntax=docker/dockerfile:1.7
-# Multi-stage build → small runtime image with model baked in.
+# Multi-stage build → compact alpine runtime with the model baked in.
 # Upstream tiny-voca is pinned in Cargo.toml (git dependency, rev = 03f91ae073fc).
 
 # ---------------------------------------------------------------------------
-# Stage 1: compile
+# Stage 1: compile (alpine → musl, statically linked binary)
 # ---------------------------------------------------------------------------
-FROM rust:bookworm AS builder
+FROM rust:alpine AS builder
+
+RUN apk add --no-cache build-base git
 
 WORKDIR /src
 
@@ -16,26 +18,30 @@ RUN cargo build --release --locked \
     && strip target/release/wyoming-voca
 
 # ---------------------------------------------------------------------------
-# Stage 2: runtime
+# Stage 2: model data (~19 MB) fetched once, copied into the runtime image
 # ---------------------------------------------------------------------------
-FROM debian:bookworm-slim AS runtime
+FROM alpine:3.22 AS model
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd -r -u 1000 -m -d /home/wyoming wyoming
+RUN apk add --no-cache curl
+
+RUN mkdir -p /models \
+    && curl -fsSL https://github.com/sultson/voca/releases/download/v0.1.0/voca-data.tar.gz \
+       | tar -xz -C /models \
+    && test -f /models/tiny-voca.safetensors \
+    && test -d /models/phonemizer
+
+# ---------------------------------------------------------------------------
+# Stage 3: runtime (alpine keeps a shell for docker exec)
+# ---------------------------------------------------------------------------
+FROM alpine:3.22 AS runtime
+
+RUN addgroup -S -g 1000 wyoming \
+    && adduser -S -D -H -u 1000 -G wyoming wyoming
 
 WORKDIR /app
 
 COPY --from=builder /src/target/release/wyoming-voca /usr/local/bin/wyoming-voca
-
-# Model data (~19 MB) — baked into image
-RUN mkdir -p /models \
-    && curl -fsSL https://github.com/sultson/voca/releases/download/v0.1.0/voca-data.tar.gz \
-       | tar -xz -C /models \
-    && chown -R wyoming:wyoming /models \
-    && test -f /models/tiny-voca.safetensors \
-    && test -d /models/phonemizer
+COPY --from=model --chown=wyoming:wyoming /models /models
 
 USER wyoming
 ENV VOCA_HOME=/models \
@@ -44,6 +50,7 @@ ENV VOCA_HOME=/models \
     RUST_LOG=info
 
 EXPOSE 10200
-HEALTHCHECK --interval=30s --timeout=3s CMD bash -c '</dev/tcp/127.0.0.1/10200' || exit 1
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["wyoming-voca", "--healthcheck"]
 ENTRYPOINT ["wyoming-voca"]
 CMD ["--uri", "tcp://0.0.0.0:10200"]

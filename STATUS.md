@@ -250,3 +250,44 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - `Cargo.toml` 0.2.5 → 0.2.6；`Cargo.lock` 同步。
 - 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（45 passed）、
   `cargo build --release --locked` 全綠；`grep -c "Which shutdown signals" src/main.rs` = 0。
+
+## v0.2.7 — §11 Step 13–15：alpine image 瘦身
+
+### Step 13 — `--healthcheck`
+- `src/main.rs`：新增 `--healthcheck`（clap flag，無 env）。`main` 喺讀 model 之前處理：
+  `parse_uri` → `probe_target()`（`0.0.0.0`／`::` 映射去 loopback）→ `health_probe()`（3 秒 `TcpStream::connect`），
+  成功 exit 0、失敗 exit 1。正常啟動路徑零改動。
+- 新測試 2 個（`src/main.rs` cfg(test)）：`health_probe_succeeds_with_listener`（bind `0.0.0.0:0`，
+  經 `probe_target` 用 loopback 探）、`health_probe_fails_without_listener`（drop listener 後 false）。
+  測試數 45 → **47**（16 lib + 7 bin + 14 tests/handler + 10 tests/protocol）。
+- 實跑：本機起 listener → `--healthcheck` exit 0；收 listener → exit 1。
+
+### Step 14 — Dockerfile alpine 化
+- Builder 換 `rust:alpine`（apk 加 `build-base git`），musl 靜態連結；runtime 換 `alpine:3.22`；
+  model 由獨立 `alpine:3.22` model stage 用 curl 落好再 `COPY --chown=wyoming:wyoming` 入 `/models`。
+- `addgroup -S -g 1000 wyoming` ＋ `adduser -S -D -H -u 1000 -G wyoming wyoming`；`WORKDIR /app`；
+  `USER wyoming`、`EXPOSE 10200`、env 同 ENTRYPOINT／CMD 同前版一致。
+- `HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["wyoming-voca","--healthcheck"]`。
+- 新增 `.dockerignore`（`target/`、`.git/`、`.github/`、`*.log`），避免成個 `target/` 送入 build context。
+- **實測（本機 Docker daemon 29.9.3 / aarch64）**：
+  - `docker buildx build --platform linux/arm64 --load` → 成功；`--platform linux/amd64 --load` → 成功（qemu）。
+  - Container 起機：兩個架構都 `docker ps` 見 `(healthy)`；`docker exec ... --healthcheck` exit 0；
+    `docker exec ... sh -c 'echo shell-ok'` 成功（shell 保留）。
+  - Wyoming `describe` 經 TCP 正常回 `info`，voices `F2`／`M2`（musl 下 model 載入同協議都正常）。
+  - 大小（同一部機實測）：
+    - OCI layer 總和：arm64 **36.8 MB**、amd64 **38.0 MB**
+    - container rootfs：arm64 **36 MB**、amd64 **37 MB**（`du -sx -m /`）
+    - `docker image inspect .Size`（Docker Desktop containerd）顯示 62.3／63.5 MB，比 layer 總和大約 25 MB，
+      同 rootfs／layer 數唔一致，屬 Desktop 回報問題；以 layer 總和＋rootfs 為準。
+    - 對比 PLAN 基準 110 MB → 約 **-66%**。較 PLAN 目標 30–35 MB 高約 3 MB，主因 model 23 MB ＋ musl binary 4–6 MB ＋ alpine base。
+- 未遇到 musl 編譯／執行問題，唔需要退路（alpine builder＋bookworm runtime）。
+
+### Step 15 — 版本＋文件
+- `Cargo.toml` 0.2.6 → 0.2.7；`Cargo.lock` 同步。
+- README／DOCKERHUB：intro 改「compact alpine-based image (~35–40 MB, model included)」、
+  Features 加「compact alpine image … ships a shell for debugging」、Notes 加
+  「`docker exec -it wyoming-voca sh`」。`--healthcheck` 屬內部用途，env 表冇加。
+- 偏差（細）：PLAN 寫「~35 MB」，實測 36.8–38.0 MB，所以文件寫「~35–40 MB」以免誤導；其餘照 PLAN。
+- 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（47 passed）、
+  `cargo build --release --locked` 全綠。
+- 未實測：真 HA 連線／真人聽感；`kill -TERM` drain 喺容器內（同上，需真機）。

@@ -5,11 +5,12 @@
 //! streaming `synthesize-start` / `synthesize-chunk` / `synthesize-stop`.
 
 use clap::Parser;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tiny_voca::tts::Tts;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
@@ -23,6 +24,8 @@ const MAX_CONNECTIONS: usize = 8;
 const MAX_CONNECTIONS_CAP: u64 = 1024;
 /// How long active connections may take to finish after SIGTERM/SIGINT.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// TCP connect budget for `--healthcheck`.
+const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Parser, Debug)]
 #[command(
@@ -70,9 +73,34 @@ struct Args {
     )]
     max_connections: u64,
 
+    /// Probe the listen port and exit (0 healthy, 1 unreachable); no model load
+    #[arg(long)]
+    healthcheck: bool,
+
     /// Log level (trace, debug, info, warn, error)
     #[arg(long, env = "RUST_LOG", default_value = "info")]
     log_level: String,
+}
+
+/// Turn an unspecified bind address (0.0.0.0 / ::) into loopback so the probe
+/// hits the local server instead of relying on connect-to-wildcard semantics.
+fn probe_target(addr: SocketAddr) -> SocketAddr {
+    if !addr.ip().is_unspecified() {
+        return addr;
+    }
+    let loopback = match addr.ip() {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+    };
+    SocketAddr::new(loopback, addr.port())
+}
+
+/// True when something accepts a TCP connection at `addr` within the timeout.
+async fn health_probe(addr: SocketAddr) -> bool {
+    matches!(
+        tokio::time::timeout(HEALTHCHECK_TIMEOUT, TcpStream::connect(addr)).await,
+        Ok(Ok(_))
+    )
 }
 
 /// Clamp a requested connection cap to the hard ceiling.
@@ -193,6 +221,17 @@ async fn main() {
             std::process::exit(1);
         }
     };
+
+    if args.healthcheck {
+        let target = probe_target(addr);
+        let healthy = health_probe(target).await;
+        if healthy {
+            info!(%target, "healthcheck ok");
+        } else {
+            error!(%target, "healthcheck failed");
+        }
+        std::process::exit(if healthy { 0 } else { 1 });
+    }
 
     let data_dir = resolve_data_dir(args.data_dir).unwrap_or_else(|e| {
         error!("cannot locate model data: {e}");
@@ -349,6 +388,22 @@ mod tests {
                 "{flag} 0 must be rejected at parse time"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn health_probe_succeeds_with_listener() {
+        // Bind the wildcard address like the real server and probe via loopback.
+        let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let addr = probe_target(listener.local_addr().unwrap());
+        assert!(health_probe(addr).await);
+    }
+
+    #[tokio::test]
+    async fn health_probe_fails_without_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        assert!(!health_probe(addr).await);
     }
 
     #[test]
