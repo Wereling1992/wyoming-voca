@@ -34,6 +34,8 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait Synth: Send + Sync {
     fn sample_rate(&self) -> u32;
     fn voices(&self) -> Vec<String>;
+    /// Voice used when the client does not ask for one (DEFAULT_VOICE).
+    fn default_voice(&self) -> &str;
     fn synthesize<'a>(
         &'a self,
         text: String,
@@ -61,15 +63,15 @@ impl Engine {
             voices,
         }
     }
-
-    pub fn default_voice(&self) -> &str {
-        &self.default_voice
-    }
 }
 
 impl Synth for Engine {
     fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    fn default_voice(&self) -> &str {
+        &self.default_voice
     }
 
     /// Voices advertised in `describe`, taken from the model config.
@@ -213,7 +215,7 @@ where
 {
     let mut buf = BytesMut::with_capacity(4096);
     let mut stream = StreamState {
-        voice: "F2".into(),
+        voice: engine.default_voice().to_string(),
         ..Default::default()
     };
     let rate = engine.sample_rate();
@@ -259,7 +261,7 @@ where
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let voice = extract_voice(&event.data, &stream.voice);
+                let voice = extract_voice(&event.data, engine.default_voice());
                 let speed = extract_speed(&event.data);
 
                 if text.trim().is_empty() {
@@ -280,7 +282,7 @@ where
             }
 
             "synthesize-start" => {
-                let voice = extract_voice(&event.data, &stream.voice);
+                let voice = extract_voice(&event.data, engine.default_voice());
                 let speed = extract_speed(&event.data);
                 stream.start(voice.clone(), speed);
                 info!(%voice, "streaming synthesize started");

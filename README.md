@@ -89,7 +89,7 @@ docker run -d \
 
 - Trusted LAN only — Wyoming has no auth/encryption by design
 - English only · voices exposed by the model config · no voice cloning
-- A streaming session that stays silent for 5 minutes is closed; a 9th simultaneous client is refused
+- Any connection that stays silent for 5 minutes is closed; a 9th simultaneous client is refused
 - Architecture: `linux/amd64` and/or `linux/arm64`
 
 ## Build from Source

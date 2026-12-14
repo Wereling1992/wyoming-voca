@@ -19,6 +19,9 @@ const FAKE_PCM: usize = 8;
 
 struct FakeEngine {
     fail: bool,
+    default_voice: String,
+    /// Voices requested by the handler, in order.
+    seen: std::sync::Mutex<Vec<String>>,
 }
 
 impl Synth for FakeEngine {
@@ -30,12 +33,17 @@ impl Synth for FakeEngine {
         vec!["F2".into(), "M2".into()]
     }
 
+    fn default_voice(&self) -> &str {
+        &self.default_voice
+    }
+
     fn synthesize<'a>(
         &'a self,
         _text: String,
-        _voice: String,
+        voice: String,
         _speed: f32,
     ) -> BoxFuture<'a, Result<Vec<u8>, String>> {
+        self.seen.lock().unwrap().push(voice);
         let fail = self.fail;
         Box::pin(async move {
             if fail {
@@ -51,25 +59,39 @@ struct Client {
     reader: ReadHalf<DuplexStream>,
     writer: WriteHalf<DuplexStream>,
     buf: BytesMut,
+    engine: Arc<FakeEngine>,
     _handle: JoinHandle<Result<(), ProtocolError>>,
 }
 
 impl Client {
     fn new(fail: bool) -> Self {
+        Self::with_default_voice(fail, "F2")
+    }
+
+    fn with_default_voice(fail: bool, default_voice: &str) -> Self {
         let (client, server) = duplex(64 * 1024);
         let (server_reader, server_writer) = tokio::io::split(server);
         let (reader, writer) = tokio::io::split(client);
-        let engine: Arc<dyn Synth> = Arc::new(FakeEngine { fail });
-        let handle =
-            tokio::spawn(
-                async move { handle_connection(server_reader, server_writer, engine).await },
-            );
+        let engine = Arc::new(FakeEngine {
+            fail,
+            default_voice: default_voice.to_string(),
+            seen: std::sync::Mutex::new(Vec::new()),
+        });
+        let handler_engine: Arc<dyn Synth> = Arc::clone(&engine) as Arc<dyn Synth>;
+        let handle = tokio::spawn(async move {
+            handle_connection(server_reader, server_writer, handler_engine).await
+        });
         Self {
             reader,
             writer,
             buf: BytesMut::new(),
+            engine,
             _handle: handle,
         }
+    }
+
+    fn seen_voices(&self) -> Vec<String> {
+        self.engine.seen.lock().unwrap().clone()
     }
 
     async fn send(&mut self, type_: &str, data: Value) {
@@ -263,4 +285,48 @@ async fn client_close_ends_connection() {
         .unwrap()
         .unwrap();
     assert!(result.is_ok(), "handler returned {result:?}");
+}
+
+#[tokio::test]
+async fn classic_synthesize_uses_configured_default_voice() {
+    for default in ["F2", "M2"] {
+        let mut client = Client::with_default_voice(false, default);
+        client
+            .send("synthesize", json!({"text": "Hello world"}))
+            .await;
+        loop {
+            if client.next().await.type_ == "audio-stop" {
+                break;
+            }
+        }
+        assert_eq!(client.seen_voices(), vec![default.to_string()]);
+    }
+}
+
+#[tokio::test]
+async fn streaming_uses_configured_default_voice() {
+    for default in ["F2", "M2"] {
+        let mut client = Client::with_default_voice(false, default);
+        client.send("synthesize-start", json!({})).await;
+        client
+            .send("synthesize-chunk", json!({"text": "Hi."}))
+            .await;
+        client.send("synthesize-stop", json!({})).await;
+        let _ = client.drain_until_stopped().await;
+        assert_eq!(client.seen_voices(), vec![default.to_string()]);
+    }
+}
+
+#[tokio::test]
+async fn explicit_voice_overrides_configured_default() {
+    let mut client = Client::with_default_voice(false, "F2");
+    client
+        .send("synthesize", json!({"text": "Hello", "voice": "M2"}))
+        .await;
+    loop {
+        if client.next().await.type_ == "audio-stop" {
+            break;
+        }
+    }
+    assert_eq!(client.seen_voices(), vec!["M2".to_string()]);
 }

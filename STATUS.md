@@ -96,6 +96,23 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 6. **本機 Docker daemon 冇開**：`docker build` 只能由 CI 驗，本地未跑。
 7. **DOCKERHUB Tags 表未加 0.2.0**：未出 release，等 Planner／用戶批准 tag 後再加。
 
+## Reviewer 第一輪 FAIL → S1 修正
+
+- **S1（嚴重）**：`DEFAULT_VOICE` 變死碼。原 init 寫死 `voice: "F2"`，經典 `synthesize` 同 `synthesize-start`
+  的 fallback 亦用 `stream.voice`，`Engine::default_voice()` 零 call site。已修正：
+  - `Synth` trait 新增 `fn default_voice(&self) -> &str`（`Engine` 回傳 `default_voice` field，刪走原本嘅 inherent method，單一來源）。
+  - `handle_connection` init 用 `engine.default_voice()`；經典 `synthesize` 同 `synthesize-start` 的
+    `extract_voice` fallback 都改用 `engine.default_voice()`。即 `DEFAULT_VOICE=M2` 真正生效。
+  - 新增 3 個測試：`classic_synthesize_uses_configured_default_voice`（F2／M2 各一）、
+    `streaming_uses_configured_default_voice`（F2／M2 各一）、`explicit_voice_overrides_configured_default`。
+  - 測試數 35 → **38**。
+- **N1**（非阻塞，順手修）：signal handler 註冊失敗原本 `return` → server 當成 shutdown 即退。改為寫 warn 後
+  `std::future::pending()`，server 繼續行（只係冇 graceful shutdown）。
+- **N3**（非阻塞，文檔）：README／DOCKERHUB 改為「Any connection that stays silent for 5 minutes is closed」，
+  同實際行為（任何連線 idle 300s 都斷）一致。
+- **N2**（非阻塞，未改）：零事件連線可以佔住 8 個 permit 最多 5 分鐘。要改就係加「首次讀取 timeout」，
+  屬 PLAN 以外行為，留待 Planner／用戶決定。
+
 ## 未實測（誠實聲明）
 
 - 真 TTS 推理同真人聽感（冇 model weights／HA 環境）。

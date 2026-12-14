@@ -62,27 +62,30 @@ fn resolve_data_dir(cli: Option<PathBuf>) -> Result<PathBuf, String> {
 }
 
 /// Resolves on SIGTERM (Docker stop) or SIGINT (Ctrl-C).
+///
+/// If the handlers cannot be registered the server keeps running (waits
+/// forever) instead of interpreting the failure as an immediate shutdown.
 async fn shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        let mut term = match signal(SignalKind::terminate()) {
-            Ok(s) => s,
-            Err(e) => {
-                error!("cannot listen for SIGTERM: {e}");
-                return;
+        let term = signal(SignalKind::terminate());
+        let int = signal(SignalKind::interrupt());
+        match (term, int) {
+            (Ok(mut term), Ok(mut int)) => {
+                tokio::select! {
+                    _ = term.recv() => info!("SIGTERM received"),
+                    _ = int.recv() => info!("SIGINT received"),
+                }
             }
-        };
-        let mut int = match signal(SignalKind::interrupt()) {
-            Ok(s) => s,
-            Err(e) => {
-                error!("cannot listen for SIGINT: {e}");
-                return;
+            (term, int) => {
+                warn!(
+                    sigterm = term.is_ok(),
+                    sigint = int.is_ok(),
+                    "cannot register shutdown signals; running without graceful shutdown"
+                );
+                std::future::pending::<()>().await;
             }
-        };
-        tokio::select! {
-            _ = term.recv() => info!("SIGTERM received"),
-            _ = int.recv() => info!("SIGINT received"),
         }
     }
 
