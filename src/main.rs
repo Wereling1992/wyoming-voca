@@ -14,7 +14,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
-use wyoming_voca::handler::{self, ConnectionLimits, Engine, Synth};
+use wyoming_voca::handler::{
+    self, clamp_pitch_shift, clamp_speed, ConnectionLimits, Engine, Synth, SynthParams,
+};
 use wyoming_voca::protocol::ProtocolError;
 
 /// Reject new connections above this many concurrent clients.
@@ -64,6 +66,24 @@ struct Args {
     )]
     idle_timeout_secs: u64,
 
+    /// Default speech speed, 0.25–4.0 (out-of-range values are clamped)
+    #[arg(
+        long,
+        env = "SPEED",
+        default_value_t = 1.0,
+        value_parser = parse_speed
+    )]
+    speed: f32,
+
+    /// Default pitch shift in semitones, -12.0–12.0 (out-of-range values are clamped)
+    #[arg(
+        long,
+        env = "PITCH_SHIFT",
+        default_value_t = 0.0,
+        value_parser = parse_pitch_shift
+    )]
+    pitch_shift: f32,
+
     /// Maximum concurrent connections (min 1)
     #[arg(
         long,
@@ -106,6 +126,30 @@ async fn health_probe(addr: SocketAddr) -> bool {
 /// Clamp a requested connection cap to the hard ceiling.
 fn clamp_connections(requested: u64) -> usize {
     requested.min(MAX_CONNECTIONS_CAP) as usize
+}
+
+/// Accept any positive finite speed; out-of-range values are clamped at startup
+/// with a warning, while 0 / negatives are rejected here.
+fn parse_speed(value: &str) -> Result<f32, String> {
+    let v: f32 = value
+        .parse()
+        .map_err(|_| "speed must be a number".to_string())?;
+    if !v.is_finite() || v <= 0.0 {
+        return Err("speed must be a positive number".to_string());
+    }
+    Ok(v)
+}
+
+/// Accept any finite pitch shift; the ±12 semitone bound is applied (with a
+/// warning) at startup so users see what value actually took effect.
+fn parse_pitch_shift(value: &str) -> Result<f32, String> {
+    let v: f32 = value
+        .parse()
+        .map_err(|_| "pitch must be a number".to_string())?;
+    if !v.is_finite() {
+        return Err("pitch must be a finite number".to_string());
+    }
+    Ok(v)
 }
 
 fn resolve_data_dir(cli: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -204,6 +248,26 @@ async fn main() {
         )
         .init();
 
+    let speed = clamp_speed(args.speed);
+    if speed != args.speed {
+        warn!(
+            requested = args.speed,
+            effective = speed,
+            min = handler::SPEED_MIN,
+            max = handler::SPEED_MAX,
+            "SPEED clamped"
+        );
+    }
+    let pitch_shift = clamp_pitch_shift(args.pitch_shift);
+    if pitch_shift != args.pitch_shift {
+        warn!(
+            requested = args.pitch_shift,
+            effective = pitch_shift,
+            limit = handler::PITCH_SHIFT_LIMIT,
+            "PITCH_SHIFT clamped"
+        );
+    }
+
     let max_connections = clamp_connections(args.max_connections);
     if args.max_connections > MAX_CONNECTIONS_CAP {
         warn!(
@@ -272,7 +336,11 @@ async fn main() {
         "model ready"
     );
 
-    let engine: Arc<dyn Synth> = Arc::new(Engine::new(tts, args.voice.clone()));
+    let engine: Arc<dyn Synth> = Arc::new(Engine::new(
+        tts,
+        args.voice.clone(),
+        SynthParams { speed, pitch_shift },
+    ));
 
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -284,6 +352,8 @@ async fn main() {
     info!(
         %addr,
         default_voice = %args.voice,
+        speed,
+        pitch_shift,
         max_connections,
         first_event_timeout_secs = args.first_event_timeout_secs,
         idle_timeout_secs = args.idle_timeout_secs,
@@ -434,6 +504,44 @@ mod tests {
         assert_eq!(clamp_connections(1), 1);
         assert_eq!(clamp_connections(8), 8);
         assert_eq!(clamp_connections(1024), 1024);
+    }
+
+    #[test]
+    fn speed_and_pitch_default_to_neutral_values() {
+        let args = parse(&[]).unwrap();
+        assert_eq!(args.speed, 1.0);
+        assert_eq!(args.pitch_shift, 0.0);
+        assert_eq!(
+            (clamp_speed(args.speed), clamp_pitch_shift(args.pitch_shift)),
+            (1.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn settings_speed_and_pitch_are_clamped_to_supported_range() {
+        // Absurd values parse, then clamp exactly like MAX_CONNECTIONS does.
+        let args = parse(&["--speed", "9", "--pitch-shift=-99"]).unwrap();
+        assert_eq!(clamp_speed(args.speed), handler::SPEED_MAX);
+        assert_eq!(
+            clamp_pitch_shift(args.pitch_shift),
+            -handler::PITCH_SHIFT_LIMIT
+        );
+
+        let args = parse(&["--speed", "0.1", "--pitch-shift", "0.5"]).unwrap();
+        assert_eq!(clamp_speed(args.speed), handler::SPEED_MIN);
+        assert_eq!(clamp_pitch_shift(args.pitch_shift), 0.5);
+    }
+
+    #[test]
+    fn rejects_zero_and_negative_speed_at_parse_time() {
+        for value in ["0", "-1", "-0.5"] {
+            assert!(
+                parse(&["--speed", value]).is_err(),
+                "--speed {value} must be rejected"
+            );
+        }
+        assert!(parse(&["--speed", "abc"]).is_err());
+        assert!(parse(&["--pitch-shift", "abc"]).is_err());
     }
 
     #[test]

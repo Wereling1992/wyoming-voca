@@ -24,6 +24,15 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub const FIRST_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROGRAM_NAME: &str = "voca";
+/// Speech speed accepted by the engine (1.0 = normal).
+pub const SPEED_MIN: f32 = 0.25;
+pub const SPEED_MAX: f32 = 4.0;
+/// User-facing pitch limit: ±12 semitones (one octave either way). The engine
+/// itself only requires a finite shift, so this bound is ours.
+pub const PITCH_SHIFT_LIMIT: f32 = 12.0;
+/// The engine wants `pitch_shift` in log-frequency units, users think in
+/// semitones (`f0 * 2^(n/12)` ⇔ `exp(n * ln 2 / 12)`).
+const SEMITONE: f32 = std::f32::consts::LN_2 / 12.0;
 /// ~100 ms of audio at 24 kHz mono s16le
 const CHUNK_BYTES: usize = 4800;
 /// Flush a streaming buffer without a sentence boundary after this many chars.
@@ -32,6 +41,33 @@ const SENTENCE_ENDS: [char; 4] = ['.', '!', '?', '\n'];
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Speech parameters for one utterance. Speed is a multiplier (1.0 = normal),
+/// pitch is in semitones (0.0 = unchanged, ±12 = one octave).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SynthParams {
+    pub speed: f32,
+    pub pitch_shift: f32,
+}
+
+impl Default for SynthParams {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            pitch_shift: 0.0,
+        }
+    }
+}
+
+/// Clamp a speed request into the range the engine accepts.
+pub fn clamp_speed(requested: f32) -> f32 {
+    requested.clamp(SPEED_MIN, SPEED_MAX)
+}
+
+/// Clamp a pitch request (semitones) into the supported range.
+pub fn clamp_pitch_shift(requested: f32) -> f32 {
+    requested.clamp(-PITCH_SHIFT_LIMIT, PITCH_SHIFT_LIMIT)
+}
+
 /// Text-to-speech backend. Implemented by [`Engine`] with the real model and by
 /// fakes in tests, so the protocol/streaming logic is testable without weights.
 pub trait Synth: Send + Sync {
@@ -39,11 +75,15 @@ pub trait Synth: Send + Sync {
     fn voices(&self) -> Vec<String>;
     /// Voice used when the client does not ask for one (DEFAULT_VOICE).
     fn default_voice(&self) -> &str;
+    /// Speed / pitch used when the client does not send them (SPEED, PITCH_SHIFT).
+    fn default_params(&self) -> SynthParams {
+        SynthParams::default()
+    }
     fn synthesize<'a>(
         &'a self,
         text: String,
         voice: String,
-        speed: f32,
+        params: SynthParams,
     ) -> BoxFuture<'a, Result<Vec<u8>, String>>;
 }
 
@@ -51,17 +91,20 @@ pub trait Synth: Send + Sync {
 pub struct Engine {
     tts: Arc<Tts>,
     default_voice: String,
+    default_params: SynthParams,
     sample_rate: u32,
     voices: Vec<String>,
 }
 
 impl Engine {
-    pub fn new(tts: Tts, default_voice: String) -> Self {
+    /// `defaults` are the clamped SPEED / PITCH_SHIFT settings.
+    pub fn new(tts: Tts, default_voice: String, defaults: SynthParams) -> Self {
         let sample_rate = tts.model.config.sample_rate as u32;
         let voices = tts.model.config.speakers.clone();
         Self {
             tts: Arc::new(tts),
             default_voice,
+            default_params: defaults,
             sample_rate,
             voices,
         }
@@ -82,18 +125,22 @@ impl Synth for Engine {
         self.voices.clone()
     }
 
+    fn default_params(&self) -> SynthParams {
+        self.default_params
+    }
+
     /// Synthesize text → raw s16le PCM.
     fn synthesize<'a>(
         &'a self,
         text: String,
         voice: String,
-        speed: f32,
+        params: SynthParams,
     ) -> BoxFuture<'a, Result<Vec<u8>, String>> {
         Box::pin(async move {
             let voice = normalize_voice(&voice);
             let options = Options {
-                speed: speed.clamp(0.25, 4.0),
-                pitch_shift: 0.0,
+                speed: clamp_speed(params.speed),
+                pitch_shift: clamp_pitch_shift(params.pitch_shift) * SEMITONE,
                 pitch_range: 1.0,
                 seed: 0,
             };
@@ -138,6 +185,8 @@ pub struct StreamState {
     pub active: bool,
     pub voice: String,
     pub speed: f32,
+    /// Pitch shift in semitones for this session.
+    pub pitch_shift: f32,
     /// `audio-start` is sent once, lazily, before the first audio chunk.
     pub audio_started: bool,
     pub buffer: String,
@@ -149,6 +198,7 @@ impl Default for StreamState {
             active: false,
             voice: "F2".into(),
             speed: 1.0,
+            pitch_shift: 0.0,
             audio_started: false,
             buffer: String::new(),
         }
@@ -156,10 +206,11 @@ impl Default for StreamState {
 }
 
 impl StreamState {
-    fn start(&mut self, voice: String, speed: f32) {
+    fn start(&mut self, voice: String, params: SynthParams) {
         self.active = true;
         self.voice = voice;
-        self.speed = speed;
+        self.speed = params.speed;
+        self.pitch_shift = params.pitch_shift;
         self.audio_started = false;
         self.buffer.clear();
     }
@@ -313,7 +364,7 @@ where
                     .unwrap_or("")
                     .to_string();
                 let voice = extract_voice(&event.data, engine.default_voice());
-                let speed = extract_speed(&event.data);
+                let params = extract_params(&event.data, engine.default_params());
 
                 if text.trim().is_empty() {
                     protocol::write_event(&mut writer, &audio_start(rate, SAMPLE_WIDTH, CHANNELS))
@@ -322,8 +373,14 @@ where
                     continue;
                 }
 
-                info!(%voice, len = text.len(), "synthesize");
-                match engine.synthesize(text, voice.clone(), speed).await {
+                info!(
+                    %voice,
+                    speed = params.speed,
+                    pitch_shift = params.pitch_shift,
+                    len = text.len(),
+                    "synthesize"
+                );
+                match engine.synthesize(text, voice.clone(), params).await {
                     Ok(pcm) => send_audio(&mut writer, rate, &pcm).await?,
                     Err(e) => {
                         error!(%e, "synthesis error");
@@ -334,9 +391,14 @@ where
 
             "synthesize-start" => {
                 let voice = extract_voice(&event.data, engine.default_voice());
-                let speed = extract_speed(&event.data);
-                stream.start(voice.clone(), speed);
-                info!(%voice, "streaming synthesize started");
+                let params = extract_params(&event.data, engine.default_params());
+                stream.start(voice.clone(), params);
+                info!(
+                    %voice,
+                    speed = params.speed,
+                    pitch_shift = params.pitch_shift,
+                    "streaming synthesize started"
+                );
             }
 
             "synthesize-chunk" => {
@@ -406,7 +468,14 @@ async fn stream_segment<W: AsyncWrite + Unpin>(
 
     debug!(len = text.len(), "streaming segment");
     match engine
-        .synthesize(text, stream.voice.clone(), stream.speed)
+        .synthesize(
+            text,
+            stream.voice.clone(),
+            SynthParams {
+                speed: stream.speed,
+                pitch_shift: stream.pitch_shift,
+            },
+        )
         .await
     {
         Ok(pcm) if !pcm.is_empty() => {
@@ -465,11 +534,19 @@ fn extract_voice(data: &Value, default: &str) -> String {
     default.to_string()
 }
 
-fn extract_speed(data: &Value) -> f32 {
-    data.get("speed")
-        .and_then(|s| s.as_f64())
-        .map(|f| f as f32)
-        .unwrap_or(1.0)
+/// Speed / pitch for an event: a valid `speed` / `pitch_shift` field wins,
+/// otherwise the configured defaults apply. The engine clamps both.
+fn extract_params(data: &Value, defaults: SynthParams) -> SynthParams {
+    SynthParams {
+        speed: extract_number(data, "speed").unwrap_or(defaults.speed),
+        pitch_shift: extract_number(data, "pitch_shift").unwrap_or(defaults.pitch_shift),
+    }
+}
+
+/// Read a finite numeric field, ignoring strings and other junk.
+fn extract_number(data: &Value, key: &str) -> Option<f32> {
+    let v = data.get(key)?.as_f64()? as f32;
+    v.is_finite().then_some(v)
 }
 
 #[cfg(test)]
@@ -512,10 +589,50 @@ mod tests {
     }
 
     #[test]
-    fn extract_speed_defaults_to_one() {
-        assert_eq!(extract_speed(&json!({"speed": 1.5})), 1.5);
-        assert_eq!(extract_speed(&json!({"speed": "fast"})), 1.0);
-        assert_eq!(extract_speed(&json!({})), 1.0);
+    fn extract_params_falls_back_to_configured_defaults() {
+        let defaults = SynthParams {
+            speed: 0.8,
+            pitch_shift: 2.0,
+        };
+        // A valid field wins over the default.
+        assert_eq!(
+            extract_params(&json!({"speed": 1.5, "pitch_shift": -3.0}), defaults),
+            SynthParams {
+                speed: 1.5,
+                pitch_shift: -3.0
+            }
+        );
+        // Missing or non-numeric fields fall back individually.
+        assert_eq!(extract_params(&json!({}), defaults), defaults);
+        assert_eq!(
+            extract_params(&json!({"speed": "fast", "pitch_shift": null}), defaults),
+            defaults
+        );
+        assert_eq!(
+            extract_params(&json!({"pitch_shift": 1.25}), defaults),
+            SynthParams {
+                speed: 0.8,
+                pitch_shift: 1.25
+            }
+        );
+    }
+
+    #[test]
+    fn clamp_speed_keeps_the_engine_range() {
+        assert_eq!(clamp_speed(1.0), 1.0);
+        assert_eq!(clamp_speed(0.25), 0.25);
+        assert_eq!(clamp_speed(4.0), 4.0);
+        assert_eq!(clamp_speed(0.1), 0.25);
+        assert_eq!(clamp_speed(9.0), 4.0);
+    }
+
+    #[test]
+    fn clamp_pitch_shift_allows_one_octave_each_way() {
+        assert_eq!(clamp_pitch_shift(0.0), 0.0);
+        assert_eq!(clamp_pitch_shift(-12.0), -12.0);
+        assert_eq!(clamp_pitch_shift(12.0), 12.0);
+        assert_eq!(clamp_pitch_shift(-99.0), -12.0);
+        assert_eq!(clamp_pitch_shift(99.0), 12.0);
     }
 
     #[test]
@@ -577,11 +694,18 @@ mod tests {
             buffer: String::from("stale"),
             ..Default::default()
         };
-        s.start("M2".into(), 1.25);
+        s.start(
+            "M2".into(),
+            SynthParams {
+                speed: 1.25,
+                pitch_shift: -2.0,
+            },
+        );
         assert!(s.active);
         assert!(!s.audio_started);
         assert!(s.buffer.is_empty());
         assert_eq!(s.voice, "M2");
         assert_eq!(s.speed, 1.25);
+        assert_eq!(s.pitch_shift, -2.0);
     }
 }

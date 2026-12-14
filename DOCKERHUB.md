@@ -72,6 +72,8 @@ All settings are environment variables, so no configuration file is needed.
 |---|---|---|
 | `WYOMING_URI` | `tcp://0.0.0.0:10200` | Listen address |
 | `DEFAULT_VOICE` | `F2` | Voice used when the client asks for none (`F2` or `M2`) |
+| `SPEED` | `1.0` | Default speech speed, `0.25`–`4.0` (out-of-range values are clamped with a warning; a client-sent speed wins) |
+| `PITCH_SHIFT` | `0.0` | Default pitch shift in semitones, `-12.0`–`12.0` (out-of-range values are clamped with a warning; a client-sent pitch wins) |
 | `VOCA_HOME` | `/models` | Model directory; leave as-is in Docker |
 | `FIRST_EVENT_TIMEOUT_SECS` | `10` | Seconds a new connection gets to send its first message (minimum 1) |
 | `IDLE_TIMEOUT_SECS` | `300` | Seconds an established connection may stay silent (minimum 1) |

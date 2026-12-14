@@ -7,5 +7,7 @@ services:
     environment:
       - WYOMING_URI=tcp://0.0.0.0:10200
       - DEFAULT_VOICE=F2
+      # - SPEED=1.0          # 0.25–4.0, default speech speed
+      # - PITCH_SHIFT=0.0    # -12.0–12.0 semitones, default pitch shift
       - RUST_LOG=info
     restart: unless-stopped

@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout, Duration};
 use wyoming_voca::handler::{
     handle_connection, handle_connection_with_limits, BoxFuture, ConnectionLimits, Synth,
+    SynthParams,
 };
 use wyoming_voca::protocol::{read_event, write_event, Event, ProtocolError};
 
@@ -23,8 +24,11 @@ const FAKE_PCM: usize = 8;
 struct FakeEngine {
     fail: bool,
     default_voice: String,
+    default_params: SynthParams,
     /// Voices requested by the handler, in order.
     seen: std::sync::Mutex<Vec<String>>,
+    /// Speed / pitch requested by the handler, in order.
+    seen_params: std::sync::Mutex<Vec<SynthParams>>,
 }
 
 impl Synth for FakeEngine {
@@ -40,13 +44,18 @@ impl Synth for FakeEngine {
         &self.default_voice
     }
 
+    fn default_params(&self) -> SynthParams {
+        self.default_params
+    }
+
     fn synthesize<'a>(
         &'a self,
         _text: String,
         voice: String,
-        _speed: f32,
+        params: SynthParams,
     ) -> BoxFuture<'a, Result<Vec<u8>, String>> {
         self.seen.lock().unwrap().push(voice);
+        self.seen_params.lock().unwrap().push(params);
         let fail = self.fail;
         Box::pin(async move {
             if fail {
@@ -72,13 +81,19 @@ impl Client {
     }
 
     fn with_default_voice(fail: bool, default_voice: &str) -> Self {
+        Self::with_settings(fail, default_voice, SynthParams::default())
+    }
+
+    fn with_settings(fail: bool, default_voice: &str, default_params: SynthParams) -> Self {
         let (client, server) = duplex(64 * 1024);
         let (server_reader, server_writer) = tokio::io::split(server);
         let (reader, writer) = tokio::io::split(client);
         let engine = Arc::new(FakeEngine {
             fail,
             default_voice: default_voice.to_string(),
+            default_params,
             seen: std::sync::Mutex::new(Vec::new()),
+            seen_params: std::sync::Mutex::new(Vec::new()),
         });
         let handler_engine: Arc<dyn Synth> = Arc::clone(&engine) as Arc<dyn Synth>;
         let handle = tokio::spawn(async move {
@@ -95,6 +110,10 @@ impl Client {
 
     fn seen_voices(&self) -> Vec<String> {
         self.engine.seen.lock().unwrap().clone()
+    }
+
+    fn seen_params(&self) -> Vec<SynthParams> {
+        self.engine.seen_params.lock().unwrap().clone()
     }
 
     async fn send(&mut self, type_: &str, data: Value) {
@@ -334,11 +353,116 @@ async fn explicit_voice_overrides_configured_default() {
     assert_eq!(client.seen_voices(), vec!["M2".to_string()]);
 }
 
+#[tokio::test]
+async fn classic_synthesize_uses_configured_speed_and_pitch() {
+    let mut client = Client::with_settings(
+        false,
+        "F2",
+        SynthParams {
+            speed: 0.8,
+            pitch_shift: -2.0,
+        },
+    );
+    client
+        .send("synthesize", json!({"text": "Hello world"}))
+        .await;
+    loop {
+        if client.next().await.type_ == "audio-stop" {
+            break;
+        }
+    }
+    assert_eq!(
+        client.seen_params(),
+        vec![SynthParams {
+            speed: 0.8,
+            pitch_shift: -2.0
+        }]
+    );
+}
+
+#[tokio::test]
+async fn event_speed_and_pitch_override_configured_defaults() {
+    let mut client = Client::with_settings(
+        false,
+        "F2",
+        SynthParams {
+            speed: 0.8,
+            pitch_shift: -2.0,
+        },
+    );
+    client
+        .send(
+            "synthesize",
+            json!({"text": "Hello", "speed": 1.5, "pitch_shift": 3.0}),
+        )
+        .await;
+    loop {
+        if client.next().await.type_ == "audio-stop" {
+            break;
+        }
+    }
+    assert_eq!(
+        client.seen_params(),
+        vec![SynthParams {
+            speed: 1.5,
+            pitch_shift: 3.0
+        }]
+    );
+}
+
+#[tokio::test]
+async fn streaming_carries_settings_and_event_overrides() {
+    // First segment uses the configured defaults; a fresh session carries its
+    // own event values.
+    let mut client = Client::with_settings(
+        false,
+        "F2",
+        SynthParams {
+            speed: 1.2,
+            pitch_shift: 1.0,
+        },
+    );
+    client.send("synthesize-start", json!({})).await;
+    client
+        .send("synthesize-chunk", json!({"text": "One. "}))
+        .await;
+    client.send("synthesize-stop", json!({})).await;
+    let _ = client.drain_until_stopped().await;
+
+    client
+        .send(
+            "synthesize-start",
+            json!({"speed": 2.0, "pitch_shift": -4.0}),
+        )
+        .await;
+    client
+        .send("synthesize-chunk", json!({"text": "Two. "}))
+        .await;
+    client.send("synthesize-stop", json!({})).await;
+    let _ = client.drain_until_stopped().await;
+
+    assert_eq!(
+        client.seen_params(),
+        vec![
+            SynthParams {
+                speed: 1.2,
+                pitch_shift: 1.0
+            },
+            SynthParams {
+                speed: 2.0,
+                pitch_shift: -4.0
+            }
+        ]
+    );
+}
+
 fn mock_engine(default_voice: &str) -> Arc<dyn Synth> {
     Arc::new(FakeEngine {
         fail: false,
         default_voice: default_voice.to_string(),
+        default_params: SynthParams::default(),
         seen: std::sync::Mutex::new(Vec::new()),
+        seen_params: std::sync::Mutex::new(Vec::new()),
     })
 }
 
