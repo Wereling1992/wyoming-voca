@@ -101,7 +101,7 @@ services:
 - A new connection that sends nothing within 10 s is closed (adjust with `FIRST_EVENT_TIMEOUT_SECS`); established connections close after 5 idle minutes (`IDLE_TIMEOUT_SECS`); extra clients above `MAX_CONNECTIONS` are refused
 - Architecture: build for the host you need (`linux/amd64` and/or `linux/arm64`)
 - Upstream model: [sultson/voca](https://github.com/sultson/voca) · Apache-2.0
-- This page mirrors the GitHub README (`v0.2.4`)
+- This page mirrors the GitHub README
 
 ## Related
 

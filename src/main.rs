@@ -96,7 +96,6 @@ fn resolve_data_dir(cli: Option<PathBuf>) -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join(".local/share/voca"))
 }
 
-/// Which shutdown signals could be registered.
 /// Split the two signal registration results into the handlers that actually
 /// work, logging every failure once. Working handlers stay owned by the caller,
 /// so no `expect` is needed later.

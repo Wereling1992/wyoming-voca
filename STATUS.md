@@ -240,3 +240,13 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - CI：run [49276084174](https://github.com/Wereling1992/wyoming-voca/actions/runs/49276084174)（`0420a0d`）
   fmt／clippy／test／docker build 全 success（docs-sync 喺 push 時 skipped）。
 - 未實測：真機 `kill -TERM`（本機冇 model weights）。
+
+## v0.2.6 — N8／N9 收尾
+
+- **N8**：刪走 `src/main.rs` `take_handlers` 上面遺留嘅 `/// Which shutdown signals could be registered.`
+  （舊 enum 嘅 doc comment，v0.2.5 移除 enum 時漏咗）。純註解，行為零改動。
+- **N9**：`DOCKERHUB.md` 尾句由「This page mirrors the GitHub README (`v0.2.4`)」改為
+  「This page mirrors the GitHub README」——唔再寫死版本，避免每次 release 後過時（永久解掉呢類 drift）。
+- `Cargo.toml` 0.2.5 → 0.2.6；`Cargo.lock` 同步。
+- 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（45 passed）、
+  `cargo build --release --locked` 全綠；`grep -c "Which shutdown signals" src/main.rs` = 0。
