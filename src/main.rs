@@ -4,20 +4,28 @@
 //! as a local text-to-speech provider. Supports both classic `synthesize` and
 //! streaming `synthesize-start` / `synthesize-chunk` / `synthesize-stop`.
 
-mod handler;
-mod protocol;
-
 use clap::Parser;
-use handler::Engine;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tiny_voca::tts::Tts;
 use tokio::net::TcpListener;
-use tracing::{error, info};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tracing::{error, info, warn};
+use wyoming_voca::handler::{self, Engine, Synth};
+use wyoming_voca::protocol::ProtocolError;
+
+/// Reject new connections above this many concurrent clients.
+const MAX_CONNECTIONS: usize = 8;
+/// How long active connections may take to finish after SIGTERM/SIGINT.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Parser, Debug)]
-#[command(name = "wyoming-voca", about = "Wyoming TTS server powered by tiny-voca")]
+#[command(
+    name = "wyoming-voca",
+    about = "Wyoming TTS server powered by tiny-voca"
+)]
 struct Args {
     /// Listen address. Accepts `tcp://0.0.0.0:10200`, `0.0.0.0:10200`, or just `10200`.
     #[arg(long, env = "WYOMING_URI", default_value = "tcp://0.0.0.0:10200")]
@@ -37,18 +45,6 @@ struct Args {
     log_level: String,
 }
 
-fn parse_uri(uri: &str) -> Result<SocketAddr, String> {
-    let s = uri.trim();
-    let s = s.strip_prefix("tcp://").unwrap_or(s);
-    if let Ok(addr) = s.parse::<SocketAddr>() {
-        return Ok(addr);
-    }
-    if let Ok(port) = s.parse::<u16>() {
-        return Ok(SocketAddr::from(([0, 0, 0, 0], port)));
-    }
-    Err(format!("cannot parse uri: {uri}"))
-}
-
 fn resolve_data_dir(cli: Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(p) = cli {
         return Ok(p);
@@ -60,9 +56,41 @@ fn resolve_data_dir(cli: Option<PathBuf>) -> Result<PathBuf, String> {
     if docker.join("tiny-voca.safetensors").exists() {
         return Ok(docker.to_path_buf());
     }
-    let home = std::env::var_os("HOME")
-        .ok_or("HOME not set and VOCA_HOME / MODELS_DIR not provided")?;
+    let home =
+        std::env::var_os("HOME").ok_or("HOME not set and VOCA_HOME / MODELS_DIR not provided")?;
     Ok(PathBuf::from(home).join(".local/share/voca"))
+}
+
+/// Resolves on SIGTERM (Docker stop) or SIGINT (Ctrl-C).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = match signal(SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(e) => {
+                error!("cannot listen for SIGTERM: {e}");
+                return;
+            }
+        };
+        let mut int = match signal(SignalKind::interrupt()) {
+            Ok(s) => s,
+            Err(e) => {
+                error!("cannot listen for SIGINT: {e}");
+                return;
+            }
+        };
+        tokio::select! {
+            _ = term.recv() => info!("SIGTERM received"),
+            _ = int.recv() => info!("SIGINT received"),
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        info!("shutdown requested");
+    }
 }
 
 #[tokio::main]
@@ -76,7 +104,7 @@ async fn main() {
         )
         .init();
 
-    let addr = match parse_uri(&args.uri) {
+    let addr = match wyoming_voca::parse_uri(&args.uri) {
         Ok(a) => a,
         Err(e) => {
             error!("{e}");
@@ -123,7 +151,7 @@ async fn main() {
         "model ready"
     );
 
-    let engine = Arc::new(Engine::new(tts, args.voice.clone()));
+    let engine: Arc<dyn Synth> = Arc::new(Engine::new(tts, args.voice.clone()));
 
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -132,24 +160,77 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    info!(%addr, default_voice = %args.voice, "wyoming-voca listening");
+    info!(
+        %addr,
+        default_voice = %args.voice,
+        max_connections = MAX_CONNECTIONS,
+        "wyoming-voca listening"
+    );
+
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut tasks: JoinSet<()> = JoinSet::new();
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
 
     loop {
-        match listener.accept().await {
-            Ok((stream, peer)) => {
-                info!(%peer, "client connected");
-                let engine = Arc::clone(&engine);
-                tokio::spawn(async move {
-                    let (reader, writer) = stream.into_split();
-                    if let Err(e) = handler::handle_connection(reader, writer, engine).await {
-                        if !matches!(e, protocol::ProtocolError::Closed) {
-                            error!(%peer, error = %e, "connection error");
-                        }
-                    }
-                    info!(%peer, "client disconnected");
-                });
+        tokio::select! {
+            _ = &mut shutdown => {
+                info!("shutdown requested, draining connections");
+                break;
             }
-            Err(e) => error!("accept: {e}"),
+
+            Some(finished) = tasks.join_next(), if !tasks.is_empty() => {
+                if let Err(e) = finished {
+                    warn!(error = %e, "connection task panicked");
+                }
+            }
+
+            accepted = listener.accept() => match accepted {
+                Ok((stream, peer)) => {
+                    let permit = match Arc::clone(&slots).try_acquire_owned() {
+                        Ok(p) => p,
+                        Err(_) => {
+                            warn!(%peer, max = MAX_CONNECTIONS, "too many connections, closing");
+                            drop(stream);
+                            continue;
+                        }
+                    };
+
+                    info!(%peer, "client connected");
+                    let engine = Arc::clone(&engine);
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        let (reader, writer) = stream.into_split();
+                        if let Err(e) = handler::handle_connection(reader, writer, engine).await {
+                            if !matches!(e, ProtocolError::Closed) {
+                                error!(%peer, error = %e, "connection error");
+                            }
+                        }
+                        info!(%peer, "client disconnected");
+                    });
+                }
+                Err(e) => error!("accept: {e}"),
+            }
         }
     }
+
+    // Stop accepting, then let in-flight connections finish (bounded).
+    drop(listener);
+    if !tasks.is_empty() {
+        info!(active = tasks.len(), "waiting for active connections");
+        if tokio::time::timeout(DRAIN_TIMEOUT, async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await
+        .is_err()
+        {
+            warn!(
+                secs = DRAIN_TIMEOUT.as_secs(),
+                "drain timeout, aborting remaining connections"
+            );
+            tasks.abort_all();
+        }
+    }
+
+    info!("shutdown complete");
 }

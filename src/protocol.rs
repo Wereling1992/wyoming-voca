@@ -169,10 +169,14 @@ pub async fn write_event<W: AsyncWrite + Unpin>(
 // Convenience constructors
 // ---------------------------------------------------------------------------
 
-pub fn info_tts(name: &str, version: &str, voices: &[(&str, &str)]) -> Event {
+/// Build the `info` event advertised by `describe`.
+///
+/// `voices` comes from the model config (`tts.model.config.speakers`); every
+/// voice is American English.
+pub fn info_tts(name: &str, version: &str, voices: &[String]) -> Event {
     let voice_list: Vec<Value> = voices
         .iter()
-        .map(|(n, lang)| {
+        .map(|n| {
             json!({
                 "name": n,
                 "attribution": {
@@ -182,7 +186,7 @@ pub fn info_tts(name: &str, version: &str, voices: &[(&str, &str)]) -> Event {
                 "installed": true,
                 "description": format!("American English voice {}", n),
                 "version": version,
-                "languages": [lang],
+                "languages": ["en_US"],
             })
         })
         .collect();

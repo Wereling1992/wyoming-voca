@@ -6,61 +6,105 @@ use crate::protocol::{
 };
 use bytes::BytesMut;
 use serde_json::Value;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 use tiny_voca::{tts::Tts, Options};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task;
 use tracing::{debug, error, info, warn};
 
-const SAMPLE_WIDTH: u32 = 2; // s16le
-const CHANNELS: u32 = 1;
+pub const SAMPLE_WIDTH: u32 = 2; // s16le
+pub const CHANNELS: u32 = 1;
+/// Drop a connection that sends no event for this long.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROGRAM_NAME: &str = "voca";
 /// ~100 ms of audio at 24 kHz mono s16le
 const CHUNK_BYTES: usize = 4800;
+/// Flush a streaming buffer without a sentence boundary after this many chars.
+const MAX_BUFFER_CHARS: usize = 200;
+const SENTENCE_ENDS: [char; 4] = ['.', '!', '?', '\n'];
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Text-to-speech backend. Implemented by [`Engine`] with the real model and by
+/// fakes in tests, so the protocol/streaming logic is testable without weights.
+pub trait Synth: Send + Sync {
+    fn sample_rate(&self) -> u32;
+    fn voices(&self) -> Vec<String>;
+    fn synthesize<'a>(
+        &'a self,
+        text: String,
+        voice: String,
+        speed: f32,
+    ) -> BoxFuture<'a, Result<Vec<u8>, String>>;
+}
 
 /// Shared TTS engine. Same pattern as voca-server: Arc + spawn_blocking.
 pub struct Engine {
     tts: Arc<Tts>,
     default_voice: String,
     sample_rate: u32,
+    voices: Vec<String>,
 }
 
 impl Engine {
     pub fn new(tts: Tts, default_voice: String) -> Self {
         let sample_rate = tts.model.config.sample_rate as u32;
+        let voices = tts.model.config.speakers.clone();
         Self {
             tts: Arc::new(tts),
             default_voice,
             sample_rate,
+            voices,
         }
     }
 
-    pub fn sample_rate(&self) -> u32 {
+    pub fn default_voice(&self) -> &str {
+        &self.default_voice
+    }
+}
+
+impl Synth for Engine {
+    fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
 
+    /// Voices advertised in `describe`, taken from the model config.
+    fn voices(&self) -> Vec<String> {
+        self.voices.clone()
+    }
+
     /// Synthesize text → raw s16le PCM.
-    pub async fn synthesize(&self, text: &str, voice: &str, speed: f32) -> Result<Vec<u8>, String> {
-        let voice = normalize_voice(voice);
-        let options = Options {
-            speed: speed.clamp(0.25, 4.0),
-            pitch_shift: 0.0,
-            pitch_range: 1.0,
-            seed: 0,
-        };
+    fn synthesize<'a>(
+        &'a self,
+        text: String,
+        voice: String,
+        speed: f32,
+    ) -> BoxFuture<'a, Result<Vec<u8>, String>> {
+        Box::pin(async move {
+            let voice = normalize_voice(&voice);
+            let options = Options {
+                speed: speed.clamp(0.25, 4.0),
+                pitch_shift: 0.0,
+                pitch_range: 1.0,
+                seed: 0,
+            };
 
-        let text = text.trim().to_string();
-        if text.is_empty() {
-            return Ok(Vec::new());
-        }
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                return Ok(Vec::new());
+            }
 
-        let tts = Arc::clone(&self.tts);
-        let result = task::spawn_blocking(move || tts.speak(&text, &voice, &options))
-            .await
-            .map_err(|e| format!("join error: {e}"))??;
+            let tts = Arc::clone(&self.tts);
+            let result = task::spawn_blocking(move || tts.speak(&text, &voice, &options))
+                .await
+                .map_err(|e| format!("join error: {e}"))??;
 
-        Ok(f32_to_s16le(&result.audio))
+            Ok(f32_to_s16le(&result.audio))
+        })
     }
 }
 
@@ -75,18 +119,23 @@ fn normalize_voice(v: &str) -> String {
 }
 
 fn f32_to_s16le(samples: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(samples.len() * 2);
-    for &s in samples {
+    let mut out = vec![0u8; samples.len() * 2];
+    for (slot, &s) in out.as_chunks_mut::<2>().0.iter_mut().zip(samples.iter()) {
         let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        out.extend_from_slice(&v.to_le_bytes());
+        *slot = v.to_le_bytes();
     }
     out
 }
 
-struct StreamState {
-    active: bool,
-    voice: String,
-    speed: f32,
+/// State of one streaming `synthesize-start` … `synthesize-stop` session.
+#[derive(Debug, Clone)]
+pub struct StreamState {
+    pub active: bool,
+    pub voice: String,
+    pub speed: f32,
+    /// `audio-start` is sent once, lazily, before the first audio chunk.
+    pub audio_started: bool,
+    pub buffer: String,
 }
 
 impl Default for StreamState {
@@ -95,14 +144,68 @@ impl Default for StreamState {
             active: false,
             voice: "F2".into(),
             speed: 1.0,
+            audio_started: false,
+            buffer: String::new(),
         }
     }
+}
+
+impl StreamState {
+    fn start(&mut self, voice: String, speed: f32) {
+        self.active = true;
+        self.voice = voice;
+        self.speed = speed;
+        self.audio_started = false;
+        self.buffer.clear();
+    }
+
+    fn stop(&mut self) {
+        self.active = false;
+        self.audio_started = false;
+        self.buffer.clear();
+    }
+}
+
+/// Pull complete sentences (or an over-long chunk) out of `buffer`.
+///
+/// Splits after `.`, `!`, `?` or newline, or after `max_chars` chars when no
+/// boundary showed up. Returns trimmed, non-empty segments in order.
+pub fn drain_ready(buffer: &mut String, max_chars: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    loop {
+        let boundary = buffer
+            .char_indices()
+            .find(|(_, c)| SENTENCE_ENDS.contains(c))
+            .map(|(i, c)| i + c.len_utf8());
+
+        let end = match boundary {
+            Some(end) => end,
+            None => {
+                let chars = buffer.chars().count();
+                if chars < max_chars {
+                    break;
+                }
+                buffer
+                    .char_indices()
+                    .nth(max_chars)
+                    .map(|(i, _)| i)
+                    .unwrap_or_else(|| buffer.len())
+            }
+        };
+
+        let segment: String = buffer.drain(..end).collect();
+        let segment = segment.trim();
+        if !segment.is_empty() {
+            out.push(segment.to_string());
+        }
+    }
+    out
 }
 
 pub async fn handle_connection<R, W>(
     mut reader: R,
     mut writer: W,
-    engine: Arc<Engine>,
+    engine: Arc<dyn Synth>,
 ) -> Result<(), ProtocolError>
 where
     R: AsyncRead + Unpin,
@@ -110,30 +213,36 @@ where
 {
     let mut buf = BytesMut::with_capacity(4096);
     let mut stream = StreamState {
-        voice: engine.default_voice.clone(),
+        voice: "F2".into(),
         ..Default::default()
     };
     let rate = engine.sample_rate();
 
     loop {
-        let event = match protocol::read_event(&mut reader, &mut buf).await {
-            Ok(e) => e,
-            Err(ProtocolError::Closed) => {
-                debug!("client closed connection");
-                break;
-            }
-            Err(e) => return Err(e),
-        };
+        let event =
+            match tokio::time::timeout(IDLE_TIMEOUT, protocol::read_event(&mut reader, &mut buf))
+                .await
+            {
+                Ok(Ok(e)) => e,
+                Ok(Err(ProtocolError::Closed)) => {
+                    debug!("client closed connection");
+                    break;
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(_) => {
+                    debug!(
+                        secs = IDLE_TIMEOUT.as_secs(),
+                        "idle timeout, closing connection"
+                    );
+                    break;
+                }
+            };
 
         debug!(type_ = %event.type_, "received event");
 
         match event.type_.as_str() {
             "describe" => {
-                let info = info_tts(
-                    PROGRAM_NAME,
-                    VERSION,
-                    &[("F2", "en_US"), ("M2", "en_US")],
-                );
+                let info = info_tts(PROGRAM_NAME, VERSION, &engine.voices());
                 protocol::write_event(&mut writer, &info).await?;
             }
 
@@ -150,7 +259,7 @@ where
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let voice = extract_voice(&event.data, &engine.default_voice);
+                let voice = extract_voice(&event.data, &stream.voice);
                 let speed = extract_speed(&event.data);
 
                 if text.trim().is_empty() {
@@ -161,7 +270,7 @@ where
                 }
 
                 info!(%voice, len = text.len(), "synthesize");
-                match engine.synthesize(&text, &voice, speed).await {
+                match engine.synthesize(text, voice.clone(), speed).await {
                     Ok(pcm) => send_audio(&mut writer, rate, &pcm).await?,
                     Err(e) => {
                         error!(%e, "synthesis error");
@@ -171,10 +280,10 @@ where
             }
 
             "synthesize-start" => {
-                stream.active = true;
-                stream.voice = extract_voice(&event.data, &engine.default_voice);
-                stream.speed = extract_speed(&event.data);
-                info!(voice = %stream.voice, "streaming synthesize started");
+                let voice = extract_voice(&event.data, &stream.voice);
+                let speed = extract_speed(&event.data);
+                stream.start(voice.clone(), speed);
+                info!(%voice, "streaming synthesize started");
             }
 
             "synthesize-chunk" => {
@@ -187,19 +296,13 @@ where
                     .get("text")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                if chunk.trim().is_empty() {
+                if chunk.is_empty() {
                     continue;
                 }
 
-                match engine.synthesize(chunk, &stream.voice, stream.speed).await {
-                    Ok(pcm) if !pcm.is_empty() => {
-                        send_audio(&mut writer, rate, &pcm).await?;
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        error!(%e, "chunk synthesis error");
-                        protocol::write_event(&mut writer, &error_event(&e)).await?;
-                    }
+                stream.buffer.push_str(chunk);
+                for segment in drain_ready(&mut stream.buffer, MAX_BUFFER_CHARS) {
+                    stream_segment(&mut writer, &engine, &mut stream, rate, segment).await?;
                 }
             }
 
@@ -207,9 +310,24 @@ where
                 if !stream.active {
                     continue;
                 }
-                stream.active = false;
-                info!("streaming synthesize stopped");
+
+                let tail = std::mem::take(&mut stream.buffer);
+                let tail = tail.trim().to_string();
+                if !tail.is_empty() {
+                    stream_segment(&mut writer, &engine, &mut stream, rate, tail).await?;
+                }
+
+                // Always close the utterance with a start/stop pair, even when
+                // nothing was synthesized, so the client never waits forever.
+                if !stream.audio_started {
+                    protocol::write_event(&mut writer, &audio_start(rate, SAMPLE_WIDTH, CHANNELS))
+                        .await?;
+                }
+                protocol::write_event(&mut writer, &audio_stop()).await?;
                 protocol::write_event(&mut writer, &synthesize_stopped()).await?;
+
+                stream.stop();
+                info!("streaming synthesize stopped");
             }
 
             other => {
@@ -221,13 +339,57 @@ where
     Ok(())
 }
 
+/// Synthesize one streaming segment and append its audio to the open utterance.
+async fn stream_segment<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    engine: &Arc<dyn Synth>,
+    stream: &mut StreamState,
+    rate: u32,
+    text: String,
+) -> Result<(), ProtocolError> {
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+
+    debug!(len = text.len(), "streaming segment");
+    match engine
+        .synthesize(text, stream.voice.clone(), stream.speed)
+        .await
+    {
+        Ok(pcm) if !pcm.is_empty() => {
+            if !stream.audio_started {
+                protocol::write_event(writer, &audio_start(rate, SAMPLE_WIDTH, CHANNELS)).await?;
+                stream.audio_started = true;
+            }
+            write_audio_chunks(writer, rate, &pcm).await?;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            error!(%e, "chunk synthesis error");
+            protocol::write_event(writer, &error_event(&e)).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Classic (non-streaming) utterance: one audio-start, chunks, one audio-stop.
 async fn send_audio<W: AsyncWrite + Unpin>(
     writer: &mut W,
     rate: u32,
     pcm: &[u8],
 ) -> Result<(), ProtocolError> {
     protocol::write_event(writer, &audio_start(rate, SAMPLE_WIDTH, CHANNELS)).await?;
+    write_audio_chunks(writer, rate, pcm).await?;
+    protocol::write_event(writer, &audio_stop()).await?;
+    Ok(())
+}
 
+/// Write audio-chunk events only (no start/stop framing).
+async fn write_audio_chunks<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    rate: u32,
+    pcm: &[u8],
+) -> Result<(), ProtocolError> {
     for piece in pcm.chunks(CHUNK_BYTES) {
         protocol::write_event(
             writer,
@@ -235,8 +397,6 @@ async fn send_audio<W: AsyncWrite + Unpin>(
         )
         .await?;
     }
-
-    protocol::write_event(writer, &audio_stop()).await?;
     Ok(())
 }
 
@@ -257,4 +417,118 @@ fn extract_speed(data: &Value) -> f32 {
         .and_then(|s| s.as_f64())
         .map(|f| f as f32)
         .unwrap_or(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn f32_to_s16le_handles_bounds() {
+        assert_eq!(f32_to_s16le(&[-1.0]), vec![0x01, 0x80]); // -32767
+        assert_eq!(f32_to_s16le(&[1.0]), vec![0xff, 0x7f]); // 32767
+        assert_eq!(f32_to_s16le(&[0.0]), vec![0x00, 0x00]);
+        assert_eq!(f32_to_s16le(&[]), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn f32_to_s16le_clamps_out_of_range() {
+        assert_eq!(f32_to_s16le(&[9.0]), f32_to_s16le(&[1.0]));
+        assert_eq!(f32_to_s16le(&[-9.0]), f32_to_s16le(&[-1.0]));
+    }
+
+    #[test]
+    fn normalize_voice_maps_openai_names() {
+        for female in ["F2", "f2", "female", "F", "alloy", "Nova", "shimmer"] {
+            assert_eq!(normalize_voice(female), "F2");
+        }
+        for male in ["M2", "m2", "male", "M", "echo", "Onyx", "fable"] {
+            assert_eq!(normalize_voice(male), "M2");
+        }
+        assert_eq!(normalize_voice(""), "F2");
+        assert_eq!(normalize_voice(" custom "), "CUSTOM");
+    }
+
+    #[test]
+    fn extract_voice_prefers_string_then_name() {
+        assert_eq!(extract_voice(&json!({"voice": "M2"}), "F2"), "M2");
+        assert_eq!(extract_voice(&json!({"voice": {"name": "M2"}}), "F2"), "M2");
+        assert_eq!(extract_voice(&json!({}), "F2"), "F2");
+        assert_eq!(extract_voice(&json!({"voice": 3}), "F2"), "F2");
+    }
+
+    #[test]
+    fn extract_speed_defaults_to_one() {
+        assert_eq!(extract_speed(&json!({"speed": 1.5})), 1.5);
+        assert_eq!(extract_speed(&json!({"speed": "fast"})), 1.0);
+        assert_eq!(extract_speed(&json!({})), 1.0);
+    }
+
+    #[test]
+    fn drain_ready_splits_on_sentence_boundaries() {
+        let mut buf = String::from("Hello there. How are you?");
+        assert_eq!(
+            drain_ready(&mut buf, 200),
+            vec!["Hello there.", "How are you?"]
+        );
+        assert!(buf.is_empty());
+
+        let mut buf = String::from("Hi!Really?\n");
+        assert_eq!(drain_ready(&mut buf, 200), vec!["Hi!", "Really?"]);
+    }
+
+    #[test]
+    fn drain_ready_keeps_incomplete_tail() {
+        let mut buf = String::from("Hello. World");
+        assert_eq!(drain_ready(&mut buf, 200), vec!["Hello."]);
+        assert_eq!(buf, " World");
+    }
+
+    #[test]
+    fn drain_ready_flushes_long_text_without_boundary() {
+        let mut buf = "a".repeat(260);
+        let segments = drain_ready(&mut buf, 200);
+        // Only the over-long head is flushed; the 60-char tail waits for the
+        // next boundary or synthesize-stop.
+        assert_eq!(segments, vec!["a".repeat(200)]);
+        assert_eq!(buf.chars().count(), 60);
+    }
+
+    #[test]
+    fn drain_ready_ignores_whitespace_only_segments() {
+        let mut buf = String::from("  .  ");
+        // The boundary segment is trimmed; surrounding blanks are not audio.
+        assert_eq!(drain_ready(&mut buf, 200), vec!["."]);
+        // Trailing blanks stay buffered; they never become audio on their own.
+        assert!(buf.trim().is_empty());
+    }
+
+    #[test]
+    fn drain_ready_handles_multibyte_text() {
+        let mut buf = String::from("你好世界。");
+        // No ASCII boundary: stays buffered.
+        assert!(drain_ready(&mut buf, 200).is_empty());
+        // Long enough → split on char boundary, not byte boundary.
+        let mut buf = "你".repeat(250);
+        let segments = drain_ready(&mut buf, 200);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].chars().count(), 200);
+        assert_eq!(buf.chars().count(), 50);
+    }
+
+    #[test]
+    fn stream_state_start_resets_buffer_and_framing() {
+        let mut s = StreamState {
+            audio_started: true,
+            buffer: String::from("stale"),
+            ..Default::default()
+        };
+        s.start("M2".into(), 1.25);
+        assert!(s.active);
+        assert!(!s.audio_started);
+        assert!(s.buffer.is_empty());
+        assert_eq!(s.voice, "M2");
+        assert_eq!(s.speed, 1.25);
+    }
 }
