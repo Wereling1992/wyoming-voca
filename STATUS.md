@@ -181,3 +181,5 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - README／DOCKERHUB env 表 `MAX_CONNECTIONS` 描述加「capped at 1024 with a warning」；DOCKERHUB mirror 版本 v0.2.3。
 - 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（44 passed）、
   `cargo build --release --locked` 全綠。
+- CI：run [49258914232](https://github.com/Wereling1992/wyoming-voca/actions/runs/49258914232)（`ebd4359`）
+  fmt／clippy／test／docker build 全 success（docs-sync 喺 push 時 skipped）。
