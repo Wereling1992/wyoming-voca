@@ -1,5 +1,6 @@
 # wyoming-voca
 
+[![CI](https://github.com/Wereling1992/wyoming-voca/actions/workflows/ci.yml/badge.svg)](https://github.com/Wereling1992/wyoming-voca/actions/workflows/ci.yml)
 [![GitHub](https://img.shields.io/badge/GitHub-Wereling1992%2Fwyoming--voca-blue?logo=github)](https://github.com/Wereling1992/wyoming-voca)
 [![Docker Pulls](https://img.shields.io/docker/pulls/wereling1992/wyoming-voca)](https://hub.docker.com/r/wereling1992/wyoming-voca)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
@@ -14,11 +15,16 @@ Use with **Home Assistant** via the [Wyoming Protocol](https://www.home-assistan
 
 Related: OpenAI-compatible HTTP variant → [voca-server](https://github.com/Wereling1992/voca-server)
 
+> Updating this README? Mirror the change in [DOCKERHUB.md](DOCKERHUB.md) — CI warns when only one moves.
+
 ## Features
 
 - Wyoming TTS: classic `synthesize` + streaming (`synthesize-start` / `chunk` / `stop`)
-- Voices: **F2** (female), **M2** (male) · American English
+- Streaming sends **one** `audio-start`/`audio-stop` pair per session and buffers text into sentences, so prosody is not cut at every chunk
+- Voices come from the model config (**F2** female, **M2** male) · American English
 - Sample rate: 24 kHz · mono · 16-bit PCM
+- Graceful shutdown on `SIGTERM`/`SIGINT` (in-flight audio drains, up to 30 s)
+- Idle connections close after 5 minutes; at most 8 concurrent connections
 - Model baked into the image — no volume mount required
 - **CPU-only** — no GPU required
 - Fully offline after pull
@@ -82,15 +88,15 @@ docker run -d \
 ## Notes
 
 - Trusted LAN only — Wyoming has no auth/encryption by design
-- English only · two fixed voices · no voice cloning
+- English only · voices exposed by the model config · no voice cloning
+- A streaming session that stays silent for 5 minutes is closed; a 9th simultaneous client is refused
 - Architecture: `linux/amd64` and/or `linux/arm64`
 
 ## Build from Source
 
-```bash
-# Upstream crate (path dependency)
-git clone --depth 1 https://github.com/sultson/voca.git ../voca
+The upstream crate is a pinned git dependency (`rev = 03f91ae073fc`), so Cargo fetches it automatically.
 
+```bash
 # Model weights
 mkdir -p ~/.local/share/voca
 curl -fsSL https://github.com/sultson/voca/releases/download/v0.1.0/voca-data.tar.gz \

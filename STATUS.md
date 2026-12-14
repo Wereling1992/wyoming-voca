@@ -1,0 +1,104 @@
+# STATUS — wyoming-voca v0.2.0（PLAN §2 Step 1–6）
+
+狀態：Step 1–6 全部完成。Step 1–5 已 push 上 `main`（為驗 CI），Step 6 只留本地 commit。
+基線：`caaaa65`（v0.1.0）→ 目標 `0.2.0`（`Cargo.toml` 已升，唯一版本來源）。
+
+## Commits
+
+| Commit | Step | 內容 | Push |
+|---|---|---|---|
+| `ec0c2f9` | 1 | git dependency + `Cargo.lock` + `.gitignore` + Dockerfile 簡化 + version 0.2.0 | 已 push |
+| `7f25213` | 2+3+4 | graceful shutdown／timeout／並發上限、streaming 協議修正、35 個測試 | 已 push |
+| `f46588e` | 5 | `.github/workflows/ci.yml`（fmt／clippy／test／docker build） | 已 push（觸發 CI） |
+| （Step 6 commit） | 6 | HEALTHCHECK、f32 轉換、docs-sync job、README／DOCKERHUB 同步 | 只留本地 |
+
+Step 2–4 合併成一個 commit：三項改動同一批檔案（`handler.rs`／`main.rs`／`protocol.rs`），
+PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
+
+## Step 1 — Build 基礎
+
+- `Cargo.toml`：`tiny-voca` 由 `path = "../voca/crates/tiny-voca"` 改為
+  `{ git = "https://github.com/sultson/voca.git", rev = "03f91ae073fc", default-features = false }`；
+  `version = "0.2.0"`。
+- **git dep 解析成功**，唔使退 path 方案：`cargo generate-lockfile` 直接鎖到
+  `git+https://github.com/sultson/voca.git?rev=03f91ae073fc#03f91ae073fce4fce8852323efe3345dfe4048f5`，
+  `cargo tree`／build 期間見到 `dizione` 同 `tiny-voca` 都由同一個 git source 拉落嚟（workspace 內部 path dep 正常解析）。
+- `.gitignore` 移除 `Cargo.lock`；commit 咗 84 個 package 嘅 lockfile。
+- Dockerfile：刪走 `git clone`＋`sed` rewrite 兩步（PLAN §2 Step 1.5 允許「一齊簡化」），改為
+  `COPY Cargo.toml Cargo.lock` ＋ `cargo build --release --locked`。上游版本由 `Cargo.toml` 的 rev 釘死。
+- 證據：`cargo check --all-targets` 通過；`cargo build --release --locked` Finished（53.8s）。
+
+## Step 2 — 生產穩定
+
+- `src/main.rs`：`shutdown_signal()` 用 `tokio::signal::unix` 聽 SIGTERM／SIGINT（非 unix 用 `ctrl_c`）；
+  accept loop 用 `tokio::select!`，收到訊號即停 accept，`JoinSet` 等現有連線結束，上限 30 秒，超時 `abort_all()`。
+- `src/handler.rs`：`read_event` 外面包 `tokio::time::timeout(IDLE_TIMEOUT = 300s)`，夠鐘寫 debug log 後斷線。
+- `src/main.rs`：`Arc<Semaphore>` 上限 8，`try_acquire_owned()` 失敗即寫 warn 並關閉新連線（permit 隨 task drop 釋放）。
+- 三個行為都有 tracing log（info/warn/debug），協議行為不變。
+- 證據：`cargo clippy --all-targets -- -D warnings` 乾淨；行為測試見下（idle timeout 同 `kill -TERM` 未實測，見「未實測」）。
+
+## Step 3 — 協議修正＋音質
+
+- **一對 audio-start/audio-stop**：`StreamState.audio_started` 控制，第一個非空 PCM 之前先發一次 `audio-start`；
+  `synthesize-stop` 時 flush buffer、發 `audio-stop`＋`synthesize-stopped`。經典 `synthesize` 仍係自己一對，行為不變。
+- **Chunk buffer**：`drain_ready()` 遇到 `.` `!` `?` `\n` 或者 buffer ≥ 200 字元先切一段出嚟合成；
+  `synthesize-stop` 時 flush 尾段。實作按 `char_indices` 切，唔會切爛 UTF-8。
+- **動態 voices**：`Engine::new` 讀 `tts.model.config.speakers`，`describe` 用 `engine.voices()`；
+  寫死 `F2`/`M2` 已移除；`normalize_voice` 對映（alloy→F2 等）保留。
+- 證據：`tests/handler.rs` 9 個測試釘住時序（單一 pair、兩個句子、stop flush、空 session、孤兒 chunk、錯誤路徑）。
+
+## Step 4 — 測試
+
+| 檔案 | 測試數 | 覆蓋 |
+|---|---:|---|
+| `src/lib.rs`（`#[cfg(test)]`） | 5 | `parse_uri` 三種格式＋空白＋錯誤輸入 |
+| `src/handler.rs`（`#[cfg(test)]`） | 11 | `normalize_voice`、`f32_to_s16le` 邊界、`extract_voice`／`extract_speed`、`drain_ready`（句子／超長／UTF-8／空白）、`StreamState` |
+| `tests/protocol.rs` | 10 | write→read roundtrip、header-only、`data_length` 合併、`payload_length` 二進制、空行、截斷 payload、壞 header、背靠背事件 |
+| `tests/handler.rs` | 9 | describe voices、經典 synthesize 一對、streaming 一時序、緩衝、flush、錯誤、client 斷線 |
+| **合計** | **35** | |
+
+- 為咗測試得到 handler：新增 `src/lib.rs`（`[[bin]]` 之外多一個 library target），`handle_connection` 收
+  `Arc<dyn Synth>`；`Engine` 係真 backend，測試用 `FakeEngine`。
+- 證據：`cargo test --all-targets` → 35 passed（16 lib + 9 + 10）。
+
+## Step 5 — CI
+
+- `.github/workflows/ci.yml`：jobs `fmt`（`cargo fmt --check`）、`clippy`（`-D warnings`）、`test`、`docker`（buildx，唔 push）。
+  Trigger：push to main ＋ PR；`concurrency` 取消舊 run；`Swatinem/rust-cache@v2`。
+- 已 push `f46588e` 上 `main` 觸發 CI。**CI 結果：見下面「CI 狀態」**。
+
+## Step 6 — 收尾
+
+- Dockerfile：加 `HEALTHCHECK --interval=30s --timeout=3s CMD bash -c '</dev/tcp/127.0.0.1/10200' || exit 1`（runtime image 有 bash）。
+- `f32_to_s16le`：預分配 `vec![0u8; len*2]` ＋ `as_chunks_mut::<2>()` 直接寫入，唔再逐 sample `extend_from_slice`。
+- CI 加 `docs-sync` job（只 PR）：改咗 `README.md` 但冇改 `DOCKERHUB.md` 就出 `::warning`，唔 fail。
+- README：加 CI badge、同步提示、streaming／連線上限／graceful shutdown 描述、build-from-source 移除 `clone ../voca`。
+- DOCKERHUB.md：鏡像同樣描述（features／notes）＋註明同步版本。
+- 終掃：`cargo fmt --check` 通過、`cargo clippy --all-targets -- -D warnings` 乾淨、`cargo test --all-targets` 35 passed。
+
+## CI 狀態
+
+- Run [49243533599](https://github.com/Wereling1992/wyoming-voca/actions/runs/49243533599)（`f46588e`，push to main）：**全綠**
+  - `cargo fmt`：success
+  - `cargo clippy`：success
+  - `cargo test`：success
+  - `docker build`：success（buildx `--locked` build，未 push）
+- `docs-sync` job 只喺 PR 觸發，今次 push 冇跑（未驗）。
+
+## 偏差
+
+1. **Step 2–4 一個 commit**：同一批檔案互相依賴，PLAN §3 允許合理合併。
+2. **Dockerfile 刪咗 clone＋ARG**：PLAN §2 Step 1.5 明確允許簡化；`VOCA_GIT_SHA` 唔再需要，版本改由 `Cargo.toml` rev 管。
+3. **空 streaming session 仍發一對 audio-start/audio-stop**：PLAN 只寫「第一個非空結果前發 audio-start」。
+   若 session 完全冇文字，HA 會等 audio-start 等到 timeout，所以照發一對空 pair 收尾（有測試釘住）。
+4. **測試用 `Arc<dyn Synth>` fake**：PLAN §2 Step 4.3 允許 mock 唔到 Tts 就測範圍內嘅嘢；TTS 推理本身未測。
+5. **本機原本冇 Rust toolchain**：裝咗 rustup stable（cargo 1.100.1）用嚟驗證；屬環境設定，冇 commit。
+6. **本機 Docker daemon 冇開**：`docker build` 只能由 CI 驗，本地未跑。
+7. **DOCKERHUB Tags 表未加 0.2.0**：未出 release，等 Planner／用戶批准 tag 後再加。
+
+## 未實測（誠實聲明）
+
+- 真 TTS 推理同真人聽感（冇 model weights／HA 環境）。
+- `kill -TERM` 實機 drain 行為（代碼有 timeout 保護，但未喺容器實測）。
+- Docker image build／HEALTHCHECK 喺本機（daemon 未開）；靠 CI `docker` job。
+- HA 對「一對 audio-start/stop」嘅實際反應（PLAN §4.1 已列為上線後觀察項）。

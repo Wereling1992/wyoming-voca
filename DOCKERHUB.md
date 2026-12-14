@@ -29,8 +29,11 @@ Then in Home Assistant:
 ## Features
 
 - Wyoming TTS: classic `synthesize` + streaming (`synthesize-start` / `chunk` / `stop`)
-- Voices: **F2** (female), **M2** (male) · American English
+- Streaming sends **one** `audio-start`/`audio-stop` pair per session and buffers text into sentences, so prosody is not cut at every chunk
+- Voices come from the model config (**F2** female, **M2** male) · American English
 - Sample rate: 24 kHz · mono · 16-bit PCM
+- Graceful shutdown on `SIGTERM`/`SIGINT` (in-flight audio drains, up to 30 s)
+- Idle connections close after 5 minutes; at most 8 concurrent connections
 - Model baked into the image — no volume mount required
 - No GPU
 
@@ -87,8 +90,11 @@ services:
 ## Notes
 
 - Trusted LAN only — Wyoming has no auth/encryption by design
+- English only · voices exposed by the model config · no voice cloning
+- A streaming session that stays silent for 5 minutes is closed; a 9th simultaneous client is refused
 - Architecture: build for the host you need (`linux/amd64` and/or `linux/arm64`)
 - Upstream model: [sultson/voca](https://github.com/sultson/voca) · Apache-2.0
+- This page mirrors the GitHub README (`v0.2.0`)
 
 ## Related
 

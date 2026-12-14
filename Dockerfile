@@ -44,5 +44,6 @@ ENV VOCA_HOME=/models \
     RUST_LOG=info
 
 EXPOSE 10200
+HEALTHCHECK --interval=30s --timeout=3s CMD bash -c '</dev/tcp/127.0.0.1/10200' || exit 1
 ENTRYPOINT ["wyoming-voca"]
 CMD ["--uri", "tcp://0.0.0.0:10200"]

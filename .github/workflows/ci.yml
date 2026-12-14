@@ -44,6 +44,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --all-targets
 
+  docs-sync:
+    name: docs sync
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Warn when README changes without DOCKERHUB.md
+        run: |
+          base="origin/${{ github.base_ref }}"
+          changed=$(git diff --name-only "$base"...HEAD)
+          if echo "$changed" | grep -qx 'README.md' && ! echo "$changed" | grep -qx 'DOCKERHUB.md'; then
+            echo "::warning title=Docs drift::README.md changed but DOCKERHUB.md did not. Update DOCKERHUB.md too."
+          else
+            echo "Docs in sync (README.md and DOCKERHUB.md)."
+          fi
+
   docker:
     name: docker build
     runs-on: ubuntu-latest
