@@ -290,4 +290,6 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - 偏差（細）：PLAN 寫「~35 MB」，實測 36.8–38.0 MB，所以文件寫「~35–40 MB」以免誤導；其餘照 PLAN。
 - 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（47 passed）、
   `cargo build --release --locked` 全綠。
+- CI：run [49305446355](https://github.com/Wereling1992/wyoming-voca/actions/runs/49305446355)（`bb54daa`）
+  fmt／clippy／test／docker build 全 success（docker build 用新 alpine Dockerfile，等於喺 GitHub runner 再驗一次）。
 - 未實測：真 HA 連線／真人聽感；`kill -TERM` drain 喺容器內（同上，需真機）。
