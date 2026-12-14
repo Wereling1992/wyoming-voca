@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "wyoming-voca"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "bytes",
  "clap",

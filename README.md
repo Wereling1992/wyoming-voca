@@ -92,6 +92,7 @@ docker run -d \
 
 - Trusted LAN only — Wyoming has no auth/encryption by design
 - English only · voices exposed by the model config · no voice cloning
+- `SIGTERM` and `SIGINT` are handled independently: whichever registers triggers the graceful drain, and a failed registration is logged
 - A new connection that sends nothing within 10 s is closed (adjust with `FIRST_EVENT_TIMEOUT_SECS`); established connections close after 5 idle minutes (`IDLE_TIMEOUT_SECS`); extra clients above `MAX_CONNECTIONS` are refused
 - Architecture: `linux/amd64` and/or `linux/arm64`
 

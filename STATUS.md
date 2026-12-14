@@ -183,3 +183,19 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
   `cargo build --release --locked` 全綠。
 - CI：run [49258914232](https://github.com/Wereling1992/wyoming-voca/actions/runs/49258914232)（`ebd4359`）
   fmt／clippy／test／docker build 全 success（docs-sync 喺 push 時 skipped）。
+
+## v0.2.4 — Step 10：SIGTERM／SIGINT 獨立處理（N4）
+
+- `src/main.rs`：signal 註冊結果抽成純函數 `shutdown_plan(sigterm: bool, sigint: bool) -> ShutdownPlan`，
+  enum `ShutdownPlan { Both, TermOnly, IntOnly, None }`。寫法：唔用動態 `select!`，改用 4 個 match arm——
+  兩邊成功照舊 `select!`；只得一邊就用該 signal 嘅 `.recv().await`；兩邊都失敗先 `error!`＋`pending()`。
+  咁樣單邊失敗只會令另一邊照常 work，唔會再拖冧兩邊。`tokio::select!` 靜態兩分支，clippy 乾淨。
+- 失敗嘅一邊會 `warn!`（signal 名＋錯誤原因）；兩邊都失敗先 `error!("no shutdown signals registered; running without graceful shutdown")`，服務照跑。
+- `Cargo.toml` 0.2.3 → 0.2.4；`Cargo.lock` 同步。
+- 新測試（`src/main.rs` cfg(test)）：`shutdown_plan_handles_all_registration_combinations`，
+  (true,true)=Both、(true,false)=TermOnly、(false,true)=IntOnly、(false,false)=None。
+  測試數 44 → **45**（16 lib + 5 bin + 14 tests/handler + 10 tests/protocol）。
+- README／DOCKERHUB Notes 加一句：SIGTERM／SIGINT 獨立處理，邊個註冊到就用邊個，失敗會 log；DOCKERHUB mirror 版本 v0.2.4。
+- 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（45 passed）、
+  `cargo build --release --locked` 全綠。
+- 未實測：真機 `kill -TERM`（冇 model weights；行為與 v0.2.3 相同路徑，只係多咗單邊 fallback）。
