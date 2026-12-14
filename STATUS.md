@@ -237,4 +237,6 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - README／DOCKERHUB：行為冇變，冇改字；兩份 Notes 仍一致（`SIGTERM`／`SIGINT` 獨立處理一句）。
 - 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（45 passed）、
   `cargo build --release --locked` 全綠；`grep -c 'expect(' src/main.rs` = **0**。
+- CI：run [49276084174](https://github.com/Wereling1992/wyoming-voca/actions/runs/49276084174)（`0420a0d`）
+  fmt／clippy／test／docker build 全 success（docs-sync 喺 push 時 skipped）。
 - 未實測：真機 `kill -TERM`（本機冇 model weights）。
