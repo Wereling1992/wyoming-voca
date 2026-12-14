@@ -1,22 +1,24 @@
 [package]
 name = "wyoming-voca"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Wyoming protocol TTS server for sultson/voca (tiny-voca) — fast English offline speech"
 repository = "https://github.com/Wereling1992/wyoming-voca"
 readme = "README.md"
 
+[lib]
+name = "wyoming_voca"
+path = "src/lib.rs"
+
 [[bin]]
 name = "wyoming-voca"
 path = "src/main.rs"
 
 [dependencies]
-# Local dev: clone upstream next to this folder
-#   git clone --depth 1 https://github.com/sultson/voca.git ../voca
-# Docker build rewrites the path via sed.
-tiny-voca = { path = "../voca/crates/tiny-voca", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "signal"] }
+# Pinned upstream commit; keep in sync with the model data release.
+tiny-voca = { git = "https://github.com/sultson/voca.git", rev = "03f91ae073fc", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
@@ -25,6 +27,9 @@ bytes = "1"
 thiserror = "2"
 clap = { version = "4", features = ["derive", "env"] }
 rayon = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "time"] }
 
 [profile.release]
 opt-level = 3
