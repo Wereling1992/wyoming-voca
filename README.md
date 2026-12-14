@@ -74,7 +74,7 @@ services:
 | VOCA_HOME     | /models             | Model directory (leave as-is in Docker) |
 | FIRST_EVENT_TIMEOUT_SECS | 10        | Seconds a new connection gets to send its first event (min 1) |
 | IDLE_TIMEOUT_SECS | 300              | Seconds an established connection may stay silent (min 1) |
-| MAX_CONNECTIONS | 8                 | Maximum concurrent connections (min 1)       |
+| MAX_CONNECTIONS | 8                 | Maximum concurrent connections (min 1, capped at 1024 with a warning) |
 | RUST_LOG      | info                | Log level (`debug`, `warn`, …)       |
 
 Example with male voice:

@@ -18,6 +18,9 @@ use wyoming_voca::protocol::ProtocolError;
 
 /// Reject new connections above this many concurrent clients.
 const MAX_CONNECTIONS: usize = 8;
+/// Hard ceiling for --max-connections; anything above is clamped with a warning
+/// so `Semaphore::new` can never panic on an absurd value.
+const MAX_CONNECTIONS_CAP: u64 = 1024;
 /// How long active connections may take to finish after SIGTERM/SIGINT.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -70,6 +73,11 @@ struct Args {
     /// Log level (trace, debug, info, warn, error)
     #[arg(long, env = "RUST_LOG", default_value = "info")]
     log_level: String,
+}
+
+/// Clamp a requested connection cap to the hard ceiling.
+fn clamp_connections(requested: u64) -> usize {
+    requested.min(MAX_CONNECTIONS_CAP) as usize
 }
 
 fn resolve_data_dir(cli: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -134,6 +142,16 @@ async fn main() {
         )
         .init();
 
+    let max_connections = clamp_connections(args.max_connections);
+    if args.max_connections > MAX_CONNECTIONS_CAP {
+        warn!(
+            requested = args.max_connections,
+            effective = max_connections,
+            cap = MAX_CONNECTIONS_CAP,
+            "MAX_CONNECTIONS capped"
+        );
+    }
+
     let addr = match wyoming_voca::parse_uri(&args.uri) {
         Ok(a) => a,
         Err(e) => {
@@ -193,7 +211,7 @@ async fn main() {
     info!(
         %addr,
         default_voice = %args.voice,
-        max_connections = args.max_connections,
+        max_connections,
         first_event_timeout_secs = args.first_event_timeout_secs,
         idle_timeout_secs = args.idle_timeout_secs,
         "wyoming-voca listening"
@@ -204,7 +222,6 @@ async fn main() {
         idle: Duration::from_secs(args.idle_timeout_secs),
     };
 
-    let max_connections = usize::try_from(args.max_connections).unwrap_or(usize::MAX);
     let slots = Arc::new(Semaphore::new(max_connections));
     let mut tasks: JoinSet<()> = JoinSet::new();
     let shutdown = shutdown_signal();
@@ -228,7 +245,7 @@ async fn main() {
                     let permit = match Arc::clone(&slots).try_acquire_owned() {
                         Ok(p) => p,
                         Err(_) => {
-                            warn!(%peer, max = args.max_connections, "too many connections, closing");
+                            warn!(%peer, max = max_connections, "too many connections, closing");
                             drop(stream);
                             continue;
                         }
@@ -298,6 +315,20 @@ mod tests {
                 "{flag} 0 must be rejected at parse time"
             );
         }
+    }
+
+    #[test]
+    fn clamps_absurd_max_connections() {
+        assert_eq!(clamp_connections(9_000_000_000_000_000_000), 1024);
+        assert_eq!(clamp_connections(1025), 1024);
+        assert_eq!(clamp_connections(u64::MAX), 1024);
+    }
+
+    #[test]
+    fn keeps_normal_max_connections() {
+        assert_eq!(clamp_connections(1), 1);
+        assert_eq!(clamp_connections(8), 8);
+        assert_eq!(clamp_connections(1024), 1024);
     }
 
     #[test]

@@ -165,3 +165,19 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
   `cargo build --release --locked` 全綠。
 - CI：run [49255553443](https://github.com/Wereling1992/wyoming-voca/actions/runs/49255553443)（`9e340ed`）
   cargo fmt／clippy／test／docker build 全 success（docs-sync 喺 push 時 skipped）。
+
+## v0.2.3 — Step 9：MAX_CONNECTIONS cap＋warn（N6）
+
+- `src/main.rs`：新增 `MAX_CONNECTIONS_CAP = 1024` 常數同純函數 `clamp_connections(requested: u64) -> usize`
+  （`requested.min(CAP) as usize`）。參數仍然用 `u64` 解析（32-bit 唔會溢位），`range(1..)` 保留；
+  `Semaphore::new` 之前必然先 clamp，`Semaphore` panic 路徑根除。
+- 超過 1024 會喺啟動階段（parse args 之後、load model 之前）`warn!` 一句，含 `requested`／`effective`／`cap`。
+  實跑：`--max-connections 5000` → `WARN MAX_CONNECTIONS capped requested=5000 effective=1024 cap=1024`。
+- `Cargo.toml` 0.2.2 → 0.2.3；`Cargo.lock` 同步。
+- 新測試 2 個（`src/main.rs` cfg(test)）：
+  - `clamps_absurd_max_connections`：`9e18`、`1025`、`u64::MAX` 全部變 1024。
+  - `keeps_normal_max_connections`：1、8、1024 原值不變。
+  - 測試數 42 → **44**（16 lib + 4 bin + 14 tests/handler + 10 tests/protocol）。
+- README／DOCKERHUB env 表 `MAX_CONNECTIONS` 描述加「capped at 1024 with a warning」；DOCKERHUB mirror 版本 v0.2.3。
+- 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（44 passed）、
+  `cargo build --release --locked` 全綠。
