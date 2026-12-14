@@ -213,4 +213,10 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - **冇改代碼、冇升版本**（PLAN §9.3 明確：純基建）。
 - 驗證：`actionlint 1.7.7` 對 `.github/workflows/` 全部檔案 exit 0（ci.yml 同新 workflow 都過）；
   login／metadata 引用格式經 actionlint 檢查。
+- **手動補跑**：加 `workflow_dispatch`，可選 `version` input（有 input 用嗰個 tag，冇就用 `GITHUB_REF_NAME`；
+  接受 `0.2.4` 或 `v0.2.4`，格式必須 `vX.Y.Z`，否則 `::error::` 即刻 fail）；checkout 用解析出嘅 tag，
+  確保 image 對應 tag 嗰個 commit；metadata tags 改為兩個 `type=raw`（`latest` ＋ 解析版本），
+  push 同手動觸發行為一致。
+- 驗證補跑邏輯：本地用同一段 bash 跑四個 case——空 input＋`GITHUB_REF_NAME=v0.2.4` → `v0.2.4`／`0.2.4`；
+  input `0.3.0` → `v0.3.0`；input `v1.0.0` → `1.0.0`；input `main` → error exit 1。
 - **未 push、未打 tag**（PLAN §9.4：GitHub secrets 未設定，推上去必紅）。commit 只留本地。

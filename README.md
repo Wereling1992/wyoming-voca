@@ -111,7 +111,7 @@ cargo run --release -- --uri tcp://0.0.0.0:10200
 
 ### Docker image
 
-Pushing a `v*` git tag publishes `latest` plus the version tag for `linux/amd64` and `linux/arm64` automatically (GitHub Actions → Docker Hub).
+Pushing a `v*` git tag publishes `latest` plus the version tag for `linux/amd64` and `linux/arm64` automatically (GitHub Actions → Docker Hub). An existing tag can be re-published from the Actions tab with a manual *Docker publish* run (optional `version` input, e.g. `v0.2.4`).
 
 Manual build:
 
