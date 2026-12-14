@@ -47,6 +47,8 @@ Then in Home Assistant:
 | `0.2.0` | Pinned release |
 | `0.1.0` | Pinned release |
 
+Tags are published automatically from git tags (`v*` → `latest` + version) through GitHub Actions.
+
 ---
 
 ## Environment

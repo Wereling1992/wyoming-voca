@@ -111,6 +111,10 @@ cargo run --release -- --uri tcp://0.0.0.0:10200
 
 ### Docker image
 
+Pushing a `v*` git tag publishes `latest` plus the version tag for `linux/amd64` and `linux/arm64` automatically (GitHub Actions → Docker Hub).
+
+Manual build:
+
 ```bash
 docker build -t wereling1992/wyoming-voca:latest .
 ```

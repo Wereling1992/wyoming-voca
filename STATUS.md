@@ -201,3 +201,16 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
 - CI：run [49260957884](https://github.com/Wereling1992/wyoming-voca/actions/runs/49260957884)（`1b87a88`）
   fmt／clippy／test／docker build 全 success（docs-sync 喺 push 時 skipped）。
 - 未實測：真機 `kill -TERM`（冇 model weights；行為與 v0.2.3 相同路徑，只係多咗單邊 fallback）。
+
+## Step 11 — Docker Hub 自動發佈 workflow（PLAN §9）
+
+- 新增 `.github/workflows/docker-publish.yml`：`push: tags: ["v*"]` 觸發；
+  `permissions: contents: read`；QEMU＋Buildx → `docker/login-action`（`DOCKERHUB_USERNAME`／`DOCKERHUB_TOKEN` secrets）
+  → `docker/metadata-action`（`type=raw,value=latest` ＋ `type=semver,pattern={{version}}`，image `wereling1992/wyoming-voca`）
+  → `docker/build-push-action`（`linux/amd64,linux/arm64`、`push: true`）。冇 secrets 時 job 會自然失敗，冇吞錯。
+- README「Docker image」節加一句：推 `v*` tag 自動出 `latest` ＋版本 tag 多架構 image（手動 buildx 方法保留）。
+- DOCKERHUB Tags 節加一句同樣說明。
+- **冇改代碼、冇升版本**（PLAN §9.3 明確：純基建）。
+- 驗證：`actionlint 1.7.7` 對 `.github/workflows/` 全部檔案 exit 0（ci.yml 同新 workflow 都過）；
+  login／metadata 引用格式經 actionlint 檢查。
+- **未 push、未打 tag**（PLAN §9.4：GitHub secrets 未設定，推上去必紅）。commit 只留本地。
