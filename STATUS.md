@@ -140,4 +140,6 @@ PLAN §3 允許「合理合併」。逐 Step 內容仍分開列在下面。
   已建立連線 5 分鐘 idle 斷」；DOCKERHUB Tags 加 `0.2.0`，mirror 版本改 v0.2.1。
 - 驗證：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --all-targets`（40 passed）、
   `cargo build --release --locked` 全綠。
+- CI：run [49251849687](https://github.com/Wereling1992/wyoming-voca/actions/runs/49251849687)（`39414a7`）
+  cargo fmt／clippy／test／docker build 四個 job 全 success（docs-sync 按設計喺 push 時 skipped）。
 - 約束：本 Step commit 已 push 驗 CI；未 tag、未 release（等 Review PASS 後 Planner 問用戶）。
