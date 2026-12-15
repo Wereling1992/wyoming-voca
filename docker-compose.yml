@@ -9,5 +9,6 @@ services:
       - DEFAULT_VOICE=F2
       # - SPEED=1.0          # 0.25–4.0, default speech speed
       # - PITCH_SHIFT=0.0    # -12.0–12.0 semitones, default pitch shift
+      # - PITCH_RANGE=1.0    # 0.0–3.0, default pitch range (intonation scaling)
       - RUST_LOG=info
     restart: unless-stopped

@@ -57,6 +57,7 @@ services:
       - DEFAULT_VOICE=F2
       # - SPEED=1.0          # 0.25–4.0，預設語速
       # - PITCH_SHIFT=0.0    # -12.0–12.0 半音，預設音高
+      # - PITCH_RANGE=1.0    # 0.0–3.0，預設音高起伏
       - RUST_LOG=info
     restart: unless-stopped
 ```
@@ -73,6 +74,7 @@ services:
 | `DEFAULT_VOICE` | `F2` | client 冇指定聲線時用邊把（`F2` 或 `M2`） |
 | `SPEED` | `1.0` | 預設語速，`0.25`–`4.0`（出界會 clamp 並 warn；client 有送就以 client 為準） |
 | `PITCH_SHIFT` | `0.0` | 預設音高，單位半音，`-12.0`–`12.0`（出界會 clamp 並 warn；client 有送就以 client 為準） |
+| `PITCH_RANGE` | `1.0` | 預設音高起伏（語調伸縮），`0.0`–`3.0`；`1.0` 保留模型原本語調，數值越細越平（出界會 clamp 並 warn） |
 | `VOCA_HOME` | `/models` | 模型目錄；喺 Docker 入面保持原狀 |
 | `FIRST_EVENT_TIMEOUT_SECS` | `10` | 新連線有幾多秒送第一個訊息（最少 1） |
 | `IDLE_TIMEOUT_SECS` | `300` | 已建立嘅連線可以靜默幾多秒（最少 1） |

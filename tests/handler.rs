@@ -361,6 +361,7 @@ async fn classic_synthesize_uses_configured_speed_and_pitch() {
         SynthParams {
             speed: 0.8,
             pitch_shift: -2.0,
+            pitch_range: 1.5,
         },
     );
     client
@@ -375,7 +376,8 @@ async fn classic_synthesize_uses_configured_speed_and_pitch() {
         client.seen_params(),
         vec![SynthParams {
             speed: 0.8,
-            pitch_shift: -2.0
+            pitch_shift: -2.0,
+            pitch_range: 1.5
         }]
     );
 }
@@ -388,6 +390,7 @@ async fn event_speed_and_pitch_override_configured_defaults() {
         SynthParams {
             speed: 0.8,
             pitch_shift: -2.0,
+            pitch_range: 1.5,
         },
     );
     client
@@ -405,7 +408,8 @@ async fn event_speed_and_pitch_override_configured_defaults() {
         client.seen_params(),
         vec![SynthParams {
             speed: 1.5,
-            pitch_shift: 3.0
+            pitch_shift: 3.0,
+            pitch_range: 1.5
         }]
     );
 }
@@ -420,6 +424,7 @@ async fn streaming_carries_settings_and_event_overrides() {
         SynthParams {
             speed: 1.2,
             pitch_shift: 1.0,
+            pitch_range: 0.5,
         },
     );
     client.send("synthesize-start", json!({})).await;
@@ -446,11 +451,13 @@ async fn streaming_carries_settings_and_event_overrides() {
         vec![
             SynthParams {
                 speed: 1.2,
-                pitch_shift: 1.0
+                pitch_shift: 1.0,
+                pitch_range: 0.5
             },
             SynthParams {
                 speed: 2.0,
-                pitch_shift: -4.0
+                pitch_shift: -4.0,
+                pitch_range: 0.5
             }
         ]
     );

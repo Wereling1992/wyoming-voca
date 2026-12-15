@@ -30,6 +30,10 @@ pub const SPEED_MAX: f32 = 4.0;
 /// User-facing pitch limit: ±12 semitones (one octave either way). The engine
 /// itself only requires a finite shift, so this bound is ours.
 pub const PITCH_SHIFT_LIMIT: f32 = 12.0;
+/// Pitch-movement scaling accepted by the engine: 1.0 keeps the model's own
+/// intonation, 0.0 flattens it, 3.0 exaggerates it.
+pub const PITCH_RANGE_MIN: f32 = 0.0;
+pub const PITCH_RANGE_MAX: f32 = 3.0;
 /// The engine wants `pitch_shift` in log-frequency units, users think in
 /// semitones (`f0 * 2^(n/12)` ⇔ `exp(n * ln 2 / 12)`).
 const SEMITONE: f32 = std::f32::consts::LN_2 / 12.0;
@@ -42,11 +46,13 @@ const SENTENCE_ENDS: [char; 4] = ['.', '!', '?', '\n'];
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Speech parameters for one utterance. Speed is a multiplier (1.0 = normal),
-/// pitch is in semitones (0.0 = unchanged, ±12 = one octave).
+/// pitch is in semitones (0.0 = unchanged, ±12 = one octave), and pitch range
+/// scales intonation movement (1.0 = as the model intended, 0.0 = flat).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SynthParams {
     pub speed: f32,
     pub pitch_shift: f32,
+    pub pitch_range: f32,
 }
 
 impl Default for SynthParams {
@@ -54,6 +60,7 @@ impl Default for SynthParams {
         Self {
             speed: 1.0,
             pitch_shift: 0.0,
+            pitch_range: 1.0,
         }
     }
 }
@@ -68,6 +75,22 @@ pub fn clamp_pitch_shift(requested: f32) -> f32 {
     requested.clamp(-PITCH_SHIFT_LIMIT, PITCH_SHIFT_LIMIT)
 }
 
+/// Clamp a pitch-range request into the range the engine accepts.
+pub fn clamp_pitch_range(requested: f32) -> f32 {
+    requested.clamp(PITCH_RANGE_MIN, PITCH_RANGE_MAX)
+}
+
+/// Translate `SynthParams` into the engine's own option shape (clamping the
+/// values and converting pitch semitones into log-frequency units).
+fn engine_options(params: SynthParams) -> Options {
+    Options {
+        speed: clamp_speed(params.speed),
+        pitch_shift: clamp_pitch_shift(params.pitch_shift) * SEMITONE,
+        pitch_range: clamp_pitch_range(params.pitch_range),
+        seed: 0,
+    }
+}
+
 /// Text-to-speech backend. Implemented by [`Engine`] with the real model and by
 /// fakes in tests, so the protocol/streaming logic is testable without weights.
 pub trait Synth: Send + Sync {
@@ -75,7 +98,8 @@ pub trait Synth: Send + Sync {
     fn voices(&self) -> Vec<String>;
     /// Voice used when the client does not ask for one (DEFAULT_VOICE).
     fn default_voice(&self) -> &str;
-    /// Speed / pitch used when the client does not send them (SPEED, PITCH_SHIFT).
+    /// Speed / pitch used when the client does not send them
+    /// (SPEED, PITCH_SHIFT, PITCH_RANGE).
     fn default_params(&self) -> SynthParams {
         SynthParams::default()
     }
@@ -97,7 +121,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// `defaults` are the clamped SPEED / PITCH_SHIFT settings.
+    /// `defaults` are the clamped SPEED / PITCH_SHIFT / PITCH_RANGE settings.
     pub fn new(tts: Tts, default_voice: String, defaults: SynthParams) -> Self {
         let sample_rate = tts.model.config.sample_rate as u32;
         let voices = tts.model.config.speakers.clone();
@@ -138,12 +162,7 @@ impl Synth for Engine {
     ) -> BoxFuture<'a, Result<Vec<u8>, String>> {
         Box::pin(async move {
             let voice = normalize_voice(&voice);
-            let options = Options {
-                speed: clamp_speed(params.speed),
-                pitch_shift: clamp_pitch_shift(params.pitch_shift) * SEMITONE,
-                pitch_range: 1.0,
-                seed: 0,
-            };
+            let options = engine_options(params);
 
             let text = text.trim().to_string();
             if text.is_empty() {
@@ -187,6 +206,8 @@ pub struct StreamState {
     pub speed: f32,
     /// Pitch shift in semitones for this session.
     pub pitch_shift: f32,
+    /// Intonation scaling for this session.
+    pub pitch_range: f32,
     /// `audio-start` is sent once, lazily, before the first audio chunk.
     pub audio_started: bool,
     pub buffer: String,
@@ -199,6 +220,7 @@ impl Default for StreamState {
             voice: "F2".into(),
             speed: 1.0,
             pitch_shift: 0.0,
+            pitch_range: 1.0,
             audio_started: false,
             buffer: String::new(),
         }
@@ -211,6 +233,7 @@ impl StreamState {
         self.voice = voice;
         self.speed = params.speed;
         self.pitch_shift = params.pitch_shift;
+        self.pitch_range = params.pitch_range;
         self.audio_started = false;
         self.buffer.clear();
     }
@@ -377,6 +400,7 @@ where
                     %voice,
                     speed = params.speed,
                     pitch_shift = params.pitch_shift,
+                    pitch_range = params.pitch_range,
                     len = text.len(),
                     "synthesize"
                 );
@@ -397,6 +421,7 @@ where
                     %voice,
                     speed = params.speed,
                     pitch_shift = params.pitch_shift,
+                    pitch_range = params.pitch_range,
                     "streaming synthesize started"
                 );
             }
@@ -474,6 +499,7 @@ async fn stream_segment<W: AsyncWrite + Unpin>(
             SynthParams {
                 speed: stream.speed,
                 pitch_shift: stream.pitch_shift,
+                pitch_range: stream.pitch_range,
             },
         )
         .await
@@ -535,11 +561,13 @@ fn extract_voice(data: &Value, default: &str) -> String {
 }
 
 /// Speed / pitch for an event: a valid `speed` / `pitch_shift` field wins,
-/// otherwise the configured defaults apply. The engine clamps both.
+/// otherwise the configured defaults apply. The engine clamps both. Pitch range
+/// has no protocol field, so it always comes from the settings.
 fn extract_params(data: &Value, defaults: SynthParams) -> SynthParams {
     SynthParams {
         speed: extract_number(data, "speed").unwrap_or(defaults.speed),
         pitch_shift: extract_number(data, "pitch_shift").unwrap_or(defaults.pitch_shift),
+        pitch_range: defaults.pitch_range,
     }
 }
 
@@ -593,13 +621,15 @@ mod tests {
         let defaults = SynthParams {
             speed: 0.8,
             pitch_shift: 2.0,
+            pitch_range: 1.5,
         };
         // A valid field wins over the default.
         assert_eq!(
             extract_params(&json!({"speed": 1.5, "pitch_shift": -3.0}), defaults),
             SynthParams {
                 speed: 1.5,
-                pitch_shift: -3.0
+                pitch_shift: -3.0,
+                pitch_range: 1.5
             }
         );
         // Missing or non-numeric fields fall back individually.
@@ -612,7 +642,8 @@ mod tests {
             extract_params(&json!({"pitch_shift": 1.25}), defaults),
             SynthParams {
                 speed: 0.8,
-                pitch_shift: 1.25
+                pitch_shift: 1.25,
+                pitch_range: 1.5
             }
         );
     }
@@ -633,6 +664,79 @@ mod tests {
         assert_eq!(clamp_pitch_shift(12.0), 12.0);
         assert_eq!(clamp_pitch_shift(-99.0), -12.0);
         assert_eq!(clamp_pitch_shift(99.0), 12.0);
+    }
+
+    #[test]
+    fn clamp_pitch_range_keeps_zero_to_three() {
+        assert_eq!(clamp_pitch_range(1.0), 1.0);
+        assert_eq!(clamp_pitch_range(0.0), 0.0);
+        assert_eq!(clamp_pitch_range(3.0), 3.0);
+        assert_eq!(clamp_pitch_range(-1.5), 0.0);
+        assert_eq!(clamp_pitch_range(5.0), 3.0);
+    }
+
+    #[test]
+    fn engine_options_carry_the_configured_pitch_range() {
+        // The engine must see the configured pitch range, clamped (1.0 stays).
+        let options = engine_options(SynthParams {
+            speed: 1.0,
+            pitch_shift: 0.0,
+            pitch_range: 2.0,
+        });
+        assert_eq!(options.pitch_range, 2.0);
+
+        // Out-of-range values are clamped exactly like the startup warning says.
+        assert_eq!(
+            engine_options(SynthParams {
+                speed: 1.0,
+                pitch_shift: 0.0,
+                pitch_range: 5.0
+            })
+            .pitch_range,
+            PITCH_RANGE_MAX
+        );
+        assert_eq!(
+            engine_options(SynthParams {
+                speed: 1.0,
+                pitch_shift: 0.0,
+                pitch_range: -1.0
+            })
+            .pitch_range,
+            PITCH_RANGE_MIN
+        );
+
+        // Neutral params still reproduce the v0.2.7 engine call.
+        let neutral = engine_options(SynthParams::default());
+        assert_eq!(neutral.speed, 1.0);
+        assert_eq!(neutral.pitch_shift, 0.0);
+        assert_eq!(neutral.pitch_range, 1.0);
+        assert_eq!(neutral.seed, 0);
+    }
+
+    #[test]
+    fn synth_params_default_keeps_the_model_intonation() {
+        assert_eq!(
+            SynthParams::default(),
+            SynthParams {
+                speed: 1.0,
+                pitch_shift: 0.0,
+                pitch_range: 1.0,
+            }
+        );
+    }
+
+    #[test]
+    fn extract_params_keeps_pitch_range_from_settings_only() {
+        // The protocol has no pitch_range field; even a stray one is ignored.
+        let defaults = SynthParams {
+            speed: 1.0,
+            pitch_shift: 0.0,
+            pitch_range: 2.0,
+        };
+        assert_eq!(
+            extract_params(&json!({"pitch_range": 0.0}), defaults).pitch_range,
+            2.0
+        );
     }
 
     #[test]
@@ -699,6 +803,7 @@ mod tests {
             SynthParams {
                 speed: 1.25,
                 pitch_shift: -2.0,
+                pitch_range: 0.5,
             },
         );
         assert!(s.active);
@@ -707,5 +812,6 @@ mod tests {
         assert_eq!(s.voice, "M2");
         assert_eq!(s.speed, 1.25);
         assert_eq!(s.pitch_shift, -2.0);
+        assert_eq!(s.pitch_range, 0.5);
     }
 }

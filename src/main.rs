@@ -15,7 +15,8 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 use wyoming_voca::handler::{
-    self, clamp_pitch_shift, clamp_speed, ConnectionLimits, Engine, Synth, SynthParams,
+    self, clamp_pitch_range, clamp_pitch_shift, clamp_speed, ConnectionLimits, Engine, Synth,
+    SynthParams,
 };
 use wyoming_voca::protocol::ProtocolError;
 
@@ -84,6 +85,15 @@ struct Args {
     )]
     pitch_shift: f32,
 
+    /// Default pitch range (intonation scaling), 0.0–3.0 (out-of-range values are clamped)
+    #[arg(
+        long,
+        env = "PITCH_RANGE",
+        default_value_t = 1.0,
+        value_parser = parse_pitch_range
+    )]
+    pitch_range: f32,
+
     /// Maximum concurrent connections (min 1)
     #[arg(
         long,
@@ -148,6 +158,18 @@ fn parse_pitch_shift(value: &str) -> Result<f32, String> {
         .map_err(|_| "pitch must be a number".to_string())?;
     if !v.is_finite() {
         return Err("pitch must be a finite number".to_string());
+    }
+    Ok(v)
+}
+
+/// Accept any finite, non-negative pitch range; the 0–3 bound is applied (with
+/// a warning) at startup so users see what value actually took effect.
+fn parse_pitch_range(value: &str) -> Result<f32, String> {
+    let v: f32 = value
+        .parse()
+        .map_err(|_| "pitch range must be a number".to_string())?;
+    if !v.is_finite() || v < 0.0 {
+        return Err("pitch range must be a finite, non-negative number".to_string());
     }
     Ok(v)
 }
@@ -268,6 +290,17 @@ async fn main() {
         );
     }
 
+    let pitch_range = clamp_pitch_range(args.pitch_range);
+    if pitch_range != args.pitch_range {
+        warn!(
+            requested = args.pitch_range,
+            effective = pitch_range,
+            min = handler::PITCH_RANGE_MIN,
+            max = handler::PITCH_RANGE_MAX,
+            "PITCH_RANGE clamped"
+        );
+    }
+
     let max_connections = clamp_connections(args.max_connections);
     if args.max_connections > MAX_CONNECTIONS_CAP {
         warn!(
@@ -339,7 +372,11 @@ async fn main() {
     let engine: Arc<dyn Synth> = Arc::new(Engine::new(
         tts,
         args.voice.clone(),
-        SynthParams { speed, pitch_shift },
+        SynthParams {
+            speed,
+            pitch_shift,
+            pitch_range,
+        },
     ));
 
     let listener = match TcpListener::bind(addr).await {
@@ -354,6 +391,7 @@ async fn main() {
         default_voice = %args.voice,
         speed,
         pitch_shift,
+        pitch_range,
         max_connections,
         first_event_timeout_secs = args.first_event_timeout_secs,
         idle_timeout_secs = args.idle_timeout_secs,
@@ -511,10 +549,36 @@ mod tests {
         let args = parse(&[]).unwrap();
         assert_eq!(args.speed, 1.0);
         assert_eq!(args.pitch_shift, 0.0);
+        assert_eq!(args.pitch_range, 1.0);
         assert_eq!(
-            (clamp_speed(args.speed), clamp_pitch_shift(args.pitch_shift)),
-            (1.0, 0.0)
+            (
+                clamp_speed(args.speed),
+                clamp_pitch_shift(args.pitch_shift),
+                clamp_pitch_range(args.pitch_range)
+            ),
+            (1.0, 0.0, 1.0)
         );
+    }
+
+    #[test]
+    fn settings_pitch_range_is_clamped_to_zero_to_three() {
+        let args = parse(&["--pitch-range", "5"]).unwrap();
+        assert_eq!(
+            clamp_pitch_range(args.pitch_range),
+            handler::PITCH_RANGE_MAX
+        );
+
+        let args = parse(&["--pitch-range", "2.0"]).unwrap();
+        assert_eq!(clamp_pitch_range(args.pitch_range), 2.0);
+
+        let args = parse(&["--pitch-range", "0"]).unwrap();
+        assert_eq!(
+            clamp_pitch_range(args.pitch_range),
+            handler::PITCH_RANGE_MIN
+        );
+
+        assert!(parse(&["--pitch-range", "-1"]).is_err());
+        assert!(parse(&["--pitch-range", "abc"]).is_err());
     }
 
     #[test]
@@ -542,6 +606,7 @@ mod tests {
         }
         assert!(parse(&["--speed", "abc"]).is_err());
         assert!(parse(&["--pitch-shift", "abc"]).is_err());
+        assert!(parse(&["--pitch-range", "abc"]).is_err());
     }
 
     #[test]
