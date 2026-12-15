@@ -17,6 +17,7 @@ English documentation: [README.md](README.md).
 - **只用 CPU**：唔需要 GPU。
 - **兩把聲**：`F2`（女聲）同 `M2`（男聲），美式英語。
 - **串流語音**：長回覆會快啲開始講，因為文字會先緩衝成句子，唔會逐個 chunk 斷開。
+- **可調語調**：用 `SPEED`、`PITCH_SHIFT`、`PITCH_RANGE` 校快慢、音高同抑揚幅度。
 - **細 image**：連模型大約 35–40 MB，唔使掛 volume。
 - **內建健康檢查**：Docker 每 30 秒探一次 port，連續三次失敗就標記 container 為 unhealthy。
 - **乾淨關機**：你停 container 嗰陣，已經講緊嘅音訊會播完（最多 30 秒）。
@@ -72,9 +73,9 @@ services:
 |---|---|---|
 | `WYOMING_URI` | `tcp://0.0.0.0:10200` | 監聽地址 |
 | `DEFAULT_VOICE` | `F2` | client 冇指定聲線時用邊把（`F2` 或 `M2`） |
-| `SPEED` | `1.0` | 預設語速，`0.25`–`4.0`（出界會 clamp 並 warn；client 有送就以 client 為準） |
-| `PITCH_SHIFT` | `0.0` | 預設音高，單位半音，`-12.0`–`12.0`（出界會 clamp 並 warn；client 有送就以 client 為準） |
-| `PITCH_RANGE` | `1.0` | 預設音高起伏（語調伸縮），`0.0`–`3.0`；`1.0` 保留模型原本語調，數值越細越平（出界會 clamp 並 warn） |
+| `SPEED` | `1.0` | 預設語速，`0.25`–`4.0`。0 或者負數喺啟動時會被拒收；大過 `4.0` 先 clamp 並 warn。client 有送就以 client 為準。 |
+| `PITCH_SHIFT` | `0.0` | 預設音高，單位半音，`-12.0`–`12.0`。唔係數字喺啟動時會被拒收；超出 ±12 先 clamp 並 warn。client 有送就以 client 為準。 |
+| `PITCH_RANGE` | `1.0` | 預設音高起伏（語調伸縮），`0.0`–`3.0`；`1.0` 保留模型原本語調，越細越平、越大越誇。負數或唔係數字喺啟動時會被拒收；大過 `3.0` 先 clamp 並 warn。 |
 | `VOCA_HOME` | `/models` | 模型目錄；喺 Docker 入面保持原狀 |
 | `FIRST_EVENT_TIMEOUT_SECS` | `10` | 新連線有幾多秒送第一個訊息（最少 1） |
 | `IDLE_TIMEOUT_SECS` | `300` | 已建立嘅連線可以靜默幾多秒（最少 1） |
@@ -97,6 +98,7 @@ docker run -d \
 - **`F2`** 係女聲，**`M2`** 係男聲。`female`、`F`、`male`、`M` 同 OpenAI 風格嘅名（`alloy`、`nova`、`shimmer`、`echo`、`onyx`、`fable`）都會對應返呢兩把聲。
 - **音訊格式**：24 kHz、單聲道、16-bit PCM。
 - **語速**：可以逐個請求調整，限制喺 `0.25` 至 `4.0` 之間。
+- **音高**：`PITCH_SHIFT` 可以將把聲升高或降低，最多一個八度；`PITCH_RANGE` 控制語調起伏幅度（`1.0` 係模型原本語調，`0.0` 平，`3.0` 誇）。呢兩個只可以由設定提供：Wyoming 協議冇音高欄位，所以 Home Assistant 冇得逐個請求送；語速就可以逐個請求送。
 - **串流緩衝**：會喺 `.`、`!`、`?` 或者換行位切句；如果冇句尾，去到 200 個字都會切，令語調自然啲。
 
 ## 自動化範例
