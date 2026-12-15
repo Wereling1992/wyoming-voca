@@ -11,6 +11,7 @@ Fast English text to speech for Home Assistant, running fully offline on your ow
 - **CPU only**: no GPU required.
 - **Two voices**: `F2` (female) and `M2` (male), American English.
 - **Streaming speech**: long replies start speaking sooner because text is buffered into sentences instead of one chunk at a time.
+- **Tunable delivery**: `SPEED`, `PITCH_SHIFT`, and `PITCH_RANGE` set how fast, how high, and how expressive the default voice sounds.
 - **Small image**: about 35–40 MB including the model, so no volume mount is needed.
 - **Built-in health check**: Docker probes the port every 30 seconds and marks the container unhealthy after three failures.
 - **Clean shutdown**: audio already being spoken finishes (up to 30 seconds) when you stop the container.
@@ -50,6 +51,10 @@ services:
     environment:
       - DEFAULT_VOICE=F2
       - RUST_LOG=info
+    # Optional: uncomment to tune delivery
+    # - SPEED=1.0          # 0.25–4.0, default speech speed
+    # - PITCH_SHIFT=0.0    # -12.0–12.0 semitones, default pitch shift
+    # - PITCH_RANGE=1.0    # 0.0–3.0, default pitch range (intonation scaling)
     restart: unless-stopped
 ```
 
@@ -59,8 +64,9 @@ Run it with `docker compose up -d`, then follow steps 3–6 above to add it to H
 
 | Tag | Meaning |
 |---|---|
-| `latest` | Current stable |
-| `0.2.7`, `0.2.6`, `0.2.5`, `0.2.4`, `0.1.0` | Pinned releases currently on Docker Hub |
+| `latest` | Current stable; today points at `0.2.8` |
+| `0.2.8` | Current release (speed and pitch settings) |
+| `0.2.7`, `0.2.6`, `0.2.5`, `0.2.4`, `0.1.0` | Older pinned releases still on Docker Hub |
 
 Images are built and published by the maintainer for `linux/amd64` and `linux/arm64`.
 
@@ -72,9 +78,9 @@ All settings are environment variables, so no configuration file is needed.
 |---|---|---|
 | `WYOMING_URI` | `tcp://0.0.0.0:10200` | Listen address |
 | `DEFAULT_VOICE` | `F2` | Voice used when the client asks for none (`F2` or `M2`) |
-| `SPEED` | `1.0` | Default speech speed, `0.25`–`4.0` (out-of-range values are clamped with a warning; a client-sent speed wins) |
-| `PITCH_SHIFT` | `0.0` | Default pitch shift in semitones, `-12.0`–`12.0` (out-of-range values are clamped with a warning; a client-sent pitch wins) |
-| `PITCH_RANGE` | `1.0` | Default pitch range (intonation scaling), `0.0`–`3.0`; `1.0` keeps the model's own intonation, lower is flatter (out-of-range values are clamped with a warning) |
+| `SPEED` | `1.0` | Default speech speed, `0.25`–`4.0`. Zero or a negative value is rejected at startup; a value above `4.0` is clamped with a warning. A speed the client sends wins. |
+| `PITCH_SHIFT` | `0.0` | Default pitch shift in semitones, `-12.0`–`12.0`. A non-number is rejected at startup; a value beyond ±12 is clamped with a warning. A pitch the client sends wins. |
+| `PITCH_RANGE` | `1.0` | Default pitch range (intonation scaling), `0.0`–`3.0`; `1.0` keeps the model's own intonation, lower is flatter, higher is more dramatic. A negative or non-numeric value is rejected at startup; a value above `3.0` is clamped with a warning. |
 | `VOCA_HOME` | `/models` | Model directory; leave as-is in Docker |
 | `FIRST_EVENT_TIMEOUT_SECS` | `10` | Seconds a new connection gets to send its first message (minimum 1) |
 | `IDLE_TIMEOUT_SECS` | `300` | Seconds an established connection may stay silent (minimum 1) |
@@ -97,6 +103,7 @@ docker run -d \
 - **`F2`** is the female voice and **`M2`** the male voice. Friendly aliases such as `female`, `F`, `male`, `M`, and OpenAI-style names (`alloy`, `nova`, `shimmer`, `echo`, `onyx`, `fable`) map to these two.
 - **Audio format**: 24 kHz, mono, 16-bit PCM.
 - **Speaking speed**: adjustable per request, clamped between `0.25` and `4.0`.
+- **Pitch**: `PITCH_SHIFT` moves the voice up or down by up to one octave, and `PITCH_RANGE` scales intonation movement (`1.0` is the model's own intonation, `0.0` flat, `3.0` exaggerated). These two come from settings only: the Wyoming protocol carries no pitch field, so Home Assistant cannot send them per request, while speed can be sent per request.
 - **Streaming buffer**: speech is cut at `.`, `!`, `?`, or a new line, and at 200 characters when no sentence end appears, so prosody stays natural.
 
 ## Automation Example
